@@ -190,6 +190,7 @@ function normalizeTarget(rawSticks: MatchstickState[]): MatchstickState[] {
 
 const currentPhase = computed(() => {
   const basePhase = phases[currentPhaseIndex.value]
+  if (!basePhase) throw new RangeError('Fase de construção com palitos inválida.')
   return {
     ...basePhase,
     target: normalizeTarget(basePhase.target)
@@ -238,13 +239,13 @@ function startAnimation() {
 }
 
 function animateSequential(stickIndex: number) {
-  if (!currentPhase.value.target || stickIndex >= currentPhase.value.target.length || stickIndex >= sticks.value.length) {
+  const s = sticks.value[stickIndex]
+  const t = currentPhase.value.target[stickIndex]
+
+  if (!s || !t) {
     phaseState.value = 'waiting-start'
     return
   }
-
-  const s = sticks.value[stickIndex]
-  const t = currentPhase.value.target[stickIndex]
 
   let progress = 0
   const durationMsec = 600

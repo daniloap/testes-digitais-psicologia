@@ -164,6 +164,7 @@ function draw() {
 function getStickAtPosition(logicalX: number, logicalY: number, extraPadding = 0): number | null {
   for (let i = localSticks.value.length - 1; i >= 0; i--) {
     const stick = localSticks.value[i]
+    if (!stick) continue
 
     const dx = logicalX - stick.x
     const dy = logicalY - stick.y
@@ -185,7 +186,7 @@ function getStickAtPosition(logicalX: number, logicalY: number, extraPadding = 0
   return null
 }
 
-function handlePointerDown(e: PointerEvent | MouseEvent) {
+function handlePointerDown(e: MouseEvent) {
   if (!props.interactive) return
   emit('interact')
 
@@ -193,30 +194,18 @@ function handlePointerDown(e: PointerEvent | MouseEvent) {
 
   const { offsetX, offsetY } = getOffsets()
 
-  let x = 'clientX' in e ? e.clientX : 0;
-  let y = 'clientY' in e ? e.clientY : 0;
-
-  if (e instanceof MouseEvent) {
-    x = e.offsetX
-    y = e.offsetY
-  } else if (canvasRef.value) {
-    const rect = canvasRef.value.getBoundingClientRect()
-    x = ('clientX' in e ? e.clientX : 0) - rect.left
-    y = ('clientY' in e ? e.clientY : 0) - rect.top
-  }
-
-  const logicalX = x - offsetX
-  const logicalY = y - offsetY
+  const logicalX = e.offsetX - offsetX
+  const logicalY = e.offsetY - offsetY
 
   const clickedStick = getStickAtPosition(logicalX, logicalY)
 
   if (clickedStick !== null) {
-    activeStickIndex.value = clickedStick
+    const [stick] = localSticks.value.splice(clickedStick, 1)
+    if (!stick) return
     isDragging = true
     startX = logicalX
     startY = logicalY
 
-    const stick = localSticks.value.splice(clickedStick, 1)[0]
     localSticks.value.push(stick)
     activeStickIndex.value = localSticks.value.length - 1
 
@@ -227,7 +216,7 @@ function handlePointerDown(e: PointerEvent | MouseEvent) {
   }
 }
 
-function handlePointerMove(e: PointerEvent | MouseEvent) {
+function handlePointerMove(e: MouseEvent) {
   if (!props.interactive || !isDragging || activeStickIndex.value === null) return
 
   if (isPinching) return
@@ -236,30 +225,19 @@ function handlePointerMove(e: PointerEvent | MouseEvent) {
 
   const { offsetX, offsetY } = getOffsets()
 
-  let x = 'clientX' in e ? e.clientX : 0;
-  let y = 'clientY' in e ? e.clientY : 0;
-
-  if (e instanceof MouseEvent) {
-    x = e.offsetX
-    y = e.offsetY
-  } else if (canvasRef.value) {
-    const rect = canvasRef.value.getBoundingClientRect()
-    x = ('clientX' in e ? e.clientX : 0) - rect.left
-    y = ('clientY' in e ? e.clientY : 0) - rect.top
-  }
-
-  const logicalX = x - offsetX
-  const logicalY = y - offsetY
+  const logicalX = e.offsetX - offsetX
+  const logicalY = e.offsetY - offsetY
 
   const dx = logicalX - startX
   const dy = logicalY - startY
 
   const stick = localSticks.value[activeStickIndex.value]
+  if (!stick) return
 
   if (e.shiftKey) {
 
-    const cx = stick!.x
-    const cy = stick!.y
+    const cx = stick.x
+    const cy = stick.y
     const angle1 = Math.atan2(startY - cy, startX - cx)
     const angle2 = Math.atan2(logicalY - cy, logicalX - cx)
 
@@ -274,7 +252,7 @@ function handlePointerMove(e: PointerEvent | MouseEvent) {
     if (deltaAngle > maxDelta) deltaAngle = maxDelta
     if (deltaAngle < -maxDelta) deltaAngle = -maxDelta
 
-    stick!.angle -= deltaAngle
+    stick.angle -= deltaAngle
 
     startX = logicalX
     startY = logicalY
@@ -299,10 +277,12 @@ function handleTouchStart(e: TouchEvent) {
   emit('interact')
 
   if (e.touches.length === 2) {
-    isPinching = true
-    isDragging = false
     const t1 = e.touches[0]
     const t2 = e.touches[1]
+    if (!t1 || !t2) return
+
+    isPinching = true
+    isDragging = false
 
     let stickIndex = activeStickIndex.value
 
@@ -314,41 +294,45 @@ function handleTouchStart(e: TouchEvent) {
 
       stickIndex = getStickAtPosition(cx, cy, 50)
       if (stickIndex !== null) {
-        const stick = localSticks.value.splice(stickIndex, 1)[0]
-        localSticks.value.push(stick)
-        stickIndex = localSticks.value.length - 1
-        activeStickIndex.value = stickIndex
-        draw()
+        const [stick] = localSticks.value.splice(stickIndex, 1)
+        if (stick) {
+          localSticks.value.push(stick)
+          stickIndex = localSticks.value.length - 1
+          activeStickIndex.value = stickIndex
+          draw()
+        }
       }
     }
 
-    if (stickIndex !== null) {
+    const stick = stickIndex === null ? undefined : localSticks.value[stickIndex]
+    if (stick) {
       initialPinchAngle = Math.atan2(t2.clientY - t1.clientY, t2.clientX - t1.clientX) * 180 / Math.PI
 
       initialPinchCenterX = (t1.clientX + t2.clientX) / 2
       initialPinchCenterY = (t1.clientY + t2.clientY) / 2
 
-      initialStickAngle = localSticks.value[stickIndex].angle
-      initialStickX = localSticks.value[stickIndex].x
-      initialStickY = localSticks.value[stickIndex].y
+      initialStickAngle = stick.angle
+      initialStickX = stick.x
+      initialStickY = stick.y
     } else {
       isPinching = false
     }
   } else if (e.touches.length === 1) {
     isPinching = false
-    if (canvasRef.value) {
+    const touch = e.touches[0]
+    if (canvasRef.value && touch) {
       const { offsetX, offsetY } = getOffsets()
       const rect = canvasRef.value.getBoundingClientRect()
-      const logicalX = e.touches[0].clientX - rect.left - offsetX
-      const logicalY = e.touches[0].clientY - rect.top - offsetY
+      const logicalX = touch.clientX - rect.left - offsetX
+      const logicalY = touch.clientY - rect.top - offsetY
 
       const clickedStick = getStickAtPosition(logicalX, logicalY)
       if (clickedStick !== null) {
-        activeStickIndex.value = clickedStick
+        const [stick] = localSticks.value.splice(clickedStick, 1)
+        if (!stick) return
         isDragging = true
         startX = logicalX
         startY = logicalY
-        const stick = localSticks.value.splice(clickedStick, 1)[0]
         localSticks.value.push(stick)
         activeStickIndex.value = localSticks.value.length - 1
         draw()
@@ -364,16 +348,21 @@ function handleTouchMove(e: TouchEvent) {
   if (!props.interactive) return
   e.preventDefault()
 
-  if (e.touches.length === 2 && isPinching && activeStickIndex.value !== null) {
+  if (activeStickIndex.value === null) return
+  const stick = localSticks.value[activeStickIndex.value]
+  if (!stick) return
+
+  if (e.touches.length === 2 && isPinching) {
     const t1 = e.touches[0]
     const t2 = e.touches[1]
+    if (!t1 || !t2) return
     const currAngle = Math.atan2(t2.clientY - t1.clientY, t2.clientX - t1.clientX) * 180 / Math.PI
     let deltaAngle = currAngle - initialPinchAngle
 
     while (deltaAngle <= -180) deltaAngle += 360
     while (deltaAngle > 180) deltaAngle -= 360
 
-    localSticks.value[activeStickIndex.value].angle = initialStickAngle - deltaAngle
+    stick.angle = initialStickAngle - deltaAngle
 
     const currCenterX = (t1.clientX + t2.clientX) / 2
     const currCenterY = (t1.clientY + t2.clientY) / 2
@@ -381,21 +370,22 @@ function handleTouchMove(e: TouchEvent) {
     const dx = currCenterX - initialPinchCenterX
     const dy = currCenterY - initialPinchCenterY
 
-    localSticks.value[activeStickIndex.value].x = initialStickX + dx
-    localSticks.value[activeStickIndex.value].y = initialStickY + dy
+    stick.x = initialStickX + dx
+    stick.y = initialStickY + dy
 
     draw()
-  } else if (e.touches.length === 1 && isDragging && activeStickIndex.value !== null) {
-    if (canvasRef.value) {
+  } else if (e.touches.length === 1 && isDragging) {
+    const touch = e.touches[0]
+    if (canvasRef.value && touch) {
       const { offsetX, offsetY } = getOffsets()
       const rect = canvasRef.value.getBoundingClientRect()
-      const logicalX = e.touches[0].clientX - rect.left - offsetX
-      const logicalY = e.touches[0].clientY - rect.top - offsetY
+      const logicalX = touch.clientX - rect.left - offsetX
+      const logicalY = touch.clientY - rect.top - offsetY
 
       const dx = logicalX - startX
       const dy = logicalY - startY
-      localSticks.value[activeStickIndex.value].x += dx
-      localSticks.value[activeStickIndex.value].y += dy
+      stick.x += dx
+      stick.y += dy
       startX = logicalX
       startY = logicalY
       draw()
@@ -416,11 +406,13 @@ function handleTouchEnd(e: TouchEvent) {
 
 function handleWheel(e: WheelEvent) {
   if (!props.interactive || activeStickIndex.value === null) return
+  const stick = localSticks.value[activeStickIndex.value]
+  if (!stick) return
   e.preventDefault()
   emit('interact')
 
   const delta = Math.sign(e.deltaY) * 5
-  localSticks.value[activeStickIndex.value].angle -= delta
+  stick.angle -= delta
   draw()
   emit('update:sticks', localSticks.value)
 }

@@ -1,661 +1,256 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from "vue";
-import { ITEMS, COLORS, COLOR_HEX } from "@/utils/stroopAssets";
-import type { TrialResponse, PhaseConfig } from "@/types";
+import { computed } from 'vue'
+import {
+  CATEGORY_LABELS,
+  PALETTE,
+  type Block,
+  type Category,
+  type Trial,
+} from '@/utils/stroopResearch'
+import ShirtIcon from '@/assets/svg/shirt.svg?component'
+import PantsIcon from '@/assets/svg/pants.svg?component'
+import SocksIcon from '@/assets/svg/socks.svg?component'
+import ShoesIcon from '@/assets/svg/shoes.svg?component'
 
-import wardrobeBg from "@/assets/svg/wardrobe.svg?url";
-import ShirtIcon from "@/assets/svg/shirt.svg?component";
-import SocksIcon from "@/assets/svg/socks.svg?component";
-import PantsIcon from "@/assets/svg/pants.svg?component";
-import ShoesIcon from "@/assets/svg/shoes.svg?component";
+const props = defineProps<{
+  block: Block
+  categories: readonly Category[]
+  trial: Trial | null
+  feedback: boolean | null
+}>()
 
 const emit = defineEmits<{
-  (e: "finish", data: TrialResponse[]): void;
-}>();
+  response: [position: number, time: number, input: string, primary: boolean]
+}>()
 
-const iconMap: Record<string, any> = {
-  blusa: ShirtIcon,
-  meias: SocksIcon,
-  calca: PantsIcon,
-  tenis: ShoesIcon,
-};
+const icons = { blusa: ShirtIcon, calca: PantsIcon, meias: SocksIcon, tenis: ShoesIcon }
+const simple = computed(() => props.block.kind === 'simple')
+const stimulusIcon = computed(() => props.trial?.category ? icons[props.trial.category] : null)
+const stimulusColor = computed(() => props.trial?.stimulusColor ? PALETTE[props.trial.stimulusColor].hex : '#64748b')
 
-const PHASES: PhaseConfig[] = [
-  {
-    name: "Cartão A",
-    instruction: "Arraste cada peça de roupa para o compartimento correto do guarda-roupa.",
-    trials: 24,
-    showColor: false,
-    shuffleSlots: false,
-    randomizeColors: false,
-  },
-  {
-    name: "Cartão B",
-    instruction:
-      "Agora os compartimentos têm cores. Continue arrastando as peças para o compartimento correto baseado no NOME da peça, não na cor!",
-    trials: 24,
-    showColor: true,
-    shuffleSlots: false,
-    randomizeColors: false,
-  },
-  {
-    name: "Cartão C",
-    instruction:
-      "As cores dos compartimentos mudam a cada rodada. Continue focando no NOME da peça, não na cor!",
-    trials: 24,
-    showColor: true,
-    shuffleSlots: true,
-    randomizeColors: true,
-  },
-];
-
-const currentPhaseIndex = ref(0);
-const currentTrial = ref(0);
-const showModal = ref(true);
-const responses = ref<TrialResponse[]>([]);
-const feedback = ref<"correct" | "incorrect" | null>(null);
-
-const slotAssignment = ref<Record<string, string>>({
-  blusa: "slot-1",
-  calca: "slot-2",
-  meias: "slot-3",
-  tenis: "slot-4",
-});
-
-const currentStimulus = ref<{ item: string; color: string } | null>(null);
-const compartmentColors = ref<Record<string, string>>({});
-let trialStartTime = 0;
-
-const currentConfig = computed(() => PHASES[currentPhaseIndex.value]);
-
-const totalTrials = computed(() => currentConfig.value.trials);
-
-const activeColor = computed(() => {
-  if (!currentStimulus.value) return "transparent";
-  if (!currentConfig.value.showColor) return "#c0c0c0";
-
-  return COLOR_HEX[currentStimulus.value.color as keyof typeof COLOR_HEX];
-});
-
-function getCompartmentColor(item: string): string {
-  if (!currentConfig.value.showColor) {
-    return "rgba(255, 255, 255, 0.5)";
-  }
-
-  const colorName = compartmentColors.value[item];
-
-  if (colorName) {
-    const hex = COLOR_HEX[colorName as keyof typeof COLOR_HEX];
-    if (hex) {
-      return hex + "60";
-    }
-  }
-
-  return "rgba(255, 255, 255, 0.5)";
+function colorAt(position: number) {
+  const id = props.trial?.colorsByPosition[position]
+  return id ? PALETTE[id].hex : '#b9c1c8'
 }
 
-function shuffleArray<T>(array: T[]) {
-  return [...array].sort(() => Math.random() - 0.5);
-}
-function getRandomElement<T>(array: T[]) {
-  return array[Math.floor(Math.random() * array.length)];
-}
-
-function shuffleSlots() {
-  const slots = ["slot-1", "slot-2", "slot-3", "slot-4"];
-  const shuffled = shuffleArray(slots);
-  const newAssignment: Record<string, string> = {};
-  ITEMS.forEach((item, i) => {
-    newAssignment[item] = shuffled[i];
-  });
-  slotAssignment.value = newAssignment;
+function pointer(position: number, event: PointerEvent) {
+  if (event.button !== 0) return
+  if (event.cancelable) event.preventDefault()
+  emit('response', position, event.timeStamp, event.pointerType || 'pointer', event.isPrimary)
 }
 
-function assignCompartmentColors() {
-  const shuffled = shuffleArray(COLORS).slice(0, 4);
-  compartmentColors.value = {
-    blusa: shuffled[0],
-    meias: shuffled[1],
-    calca: shuffled[2],
-    tenis: shuffled[3],
-  };
+function keyboardClick(position: number, event: MouseEvent) {
+  if (event.detail === 0) emit('response', position, event.timeStamp, 'keyboard', true)
 }
-
-function setupEnvironment(isNewPhase: boolean) {
-  const cfg = currentConfig.value;
-
-  if (isNewPhase || cfg.randomizeColors || Object.keys(compartmentColors.value).length === 0) {
-    assignCompartmentColors();
-  }
-
-  if (isNewPhase && cfg.shuffleSlots) {
-    shuffleSlots();
-  }
-}
-
-function preparePhase(index: number) {
-  currentPhaseIndex.value = index;
-  currentTrial.value = -1;
-
-  setupEnvironment(true);
-
-  showModal.value = true;
-}
-
-function startPhaseLogic() {
-  showModal.value = false;
-  nextTrial();
-}
-
-function nextTrial() {
-  feedback.value = null;
-  currentTrial.value++;
-
-  if (currentTrial.value >= totalTrials.value) {
-    if (currentPhaseIndex.value < PHASES.length - 1) {
-      preparePhase(currentPhaseIndex.value + 1);
-    } else {
-      emit("finish", responses.value);
-    }
-    return;
-  }
-
-  currentStimulus.value = {
-    item: getRandomElement([...ITEMS]),
-    color: getRandomElement([...COLORS]),
-  };
-
-  setupEnvironment(false);
-
-  trialStartTime = Date.now();
-}
-
-function handleDragStart(e: DragEvent, item: string) {
-  if (e.dataTransfer && e.target instanceof HTMLElement) {
-    e.dataTransfer.effectAllowed = "move";
-    e.dataTransfer.setData("text/plain", item);
-    e.target.classList.add("opacity-50");
-  }
-}
-
-function handleDragEnd(e: DragEvent) {
-  if (e.target instanceof HTMLElement) {
-    e.target.classList.remove("opacity-50");
-  }
-}
-
-function processAnswer(compartmentItem: string) {
-  if (!currentStimulus.value) return;
-  const isCorrect = compartmentItem === currentStimulus.value.item;
-
-  responses.value.push({
-    phaseName: currentConfig.value.name,
-    phaseIndex: currentPhaseIndex.value,
-    trial: currentTrial.value + 1,
-    itemPresented: currentStimulus.value.item,
-    colorPresented: !currentConfig.value.showColor ? "nenhuma" : currentStimulus.value.color,
-    compartmentChosen: compartmentItem,
-    correct: isCorrect,
-    responseTime: Date.now() - trialStartTime,
-    timestamp: new Date().toISOString(),
-  });
-
-  feedback.value = isCorrect ? "correct" : "incorrect";
-  setTimeout(nextTrial, 800);
-}
-
-function handleDrop(e: DragEvent, compartmentItem: string) {
-  processAnswer(compartmentItem);
-}
-
-let startX = 0;
-let startY = 0;
-let initialTransform = "";
-function onTouchStart(e: TouchEvent) {
-  if (e.cancelable) e.preventDefault();
-
-  const touch = e.touches[0];
-  startX = touch.clientX;
-  startY = touch.clientY;
-
-  if (e.target instanceof HTMLElement) {
-    const el = e.target.closest(".clothing-item") as HTMLElement;
-    if (el) {
-      initialTransform = el.style.transform;
-
-      el.classList.add("dragging-active");
-    }
-  }
-}
-
-function onTouchMove(e: TouchEvent) {
-  if (e.cancelable) e.preventDefault();
-
-  const touch = e.touches[0];
-  const deltaX = touch.clientX - startX;
-  const deltaY = touch.clientY - startY;
-
-  if (e.target instanceof HTMLElement) {
-    const el = e.target.closest(".clothing-item") as HTMLElement;
-    if (el) {
-      el.style.transform = `translate(${deltaX}px, ${deltaY}px) scale(1.1)`;
-    }
-  }
-
-  document
-    .querySelectorAll(".compartment")
-    .forEach((el) => el.classList.remove("drag-over-mobile"));
-
-  const compartments = document.querySelectorAll(".compartment");
-  compartments.forEach((comp) => {
-    const rect = comp.getBoundingClientRect();
-    if (
-      touch.clientX >= rect.left &&
-      touch.clientX <= rect.right &&
-      touch.clientY >= rect.top &&
-      touch.clientY <= rect.bottom
-    ) {
-      comp.classList.add("drag-over-mobile");
-    }
-  });
-}
-
-function onTouchEnd(e: TouchEvent) {
-  const activeCompartment = document.querySelector(".compartment.drag-over-mobile");
-
-  document
-    .querySelectorAll(".compartment")
-    .forEach((el) => el.classList.remove("drag-over-mobile"));
-
-  if (e.target instanceof HTMLElement) {
-    const el = e.target.closest(".clothing-item") as HTMLElement;
-    if (el) {
-      el.classList.remove("dragging-active");
-      el.style.transform = "";
-    }
-  }
-
-  if (activeCompartment) {
-    const itemKey = activeCompartment.getAttribute("data-item");
-    if (itemKey) {
-      processAnswer(itemKey);
-    }
-  }
-}
-
-onMounted(() => preparePhase(0));
 </script>
 
 <template>
-  <div class="stroop-game card-base">
-    <div v-if="showModal" class="instruction-modal-overlay">
-      <div class="instruction-card">
-        <h2>{{ currentConfig.name }}</h2>
-        <p class="instruction-text">{{ currentConfig.instruction }}</p>
-        <button class="btn btn-start" @click="startPhaseLogic">
-          COMEÇAR {{ currentConfig.name.toUpperCase() }}
-        </button>
-      </div>
-    </div>
+  <div class="experiment" :class="{ wardrobe: block.scenario === 'wardrobe' }">
+    <div class="experiment-backdrop" aria-hidden="true"></div>
 
-    <div class="header">
-      <div class="phase-title">{{ currentConfig?.name.toUpperCase() }}</div>
-      <div class="trial-info">Tentativa {{ currentTrial + 1 }} / {{ totalTrials }}</div>
-      <div class="instructions">{{ currentConfig.instruction }}</div>
-    </div>
-
-    <div class="wardrobe-container" :style="{ backgroundImage: `url(${wardrobeBg})` }">
-      <div
-        v-for="item in ITEMS"
-        :key="item"
-        :data-item="item"
-        :class="['compartment', slotAssignment[item]]"
-        @dragover.prevent
-        @dragenter="$event.target.classList.add('drag-over')"
-        @dragleave="$event.target.classList.remove('drag-over')"
-        @drop="
-          handleDrop($event, item);
-          $event.target.classList.remove('drag-over');
-        "
-        :style="{
-          backgroundColor: getCompartmentColor(item),
-        }"
+    <template v-if="!simple">
+      <button
+        v-for="(category, position) in categories"
+        :key="category"
+        class="compartment"
+        :class="`position-${position}`"
+        :data-position="position"
+        :aria-disabled="!trial"
+        type="button"
+        @pointerdown="pointer(position, $event)"
+        @click="keyboardClick(position, $event)"
       >
-        <span class="label">{{ item.toUpperCase() }}</span>
-      </div>
+        <span class="swatch" :style="{ backgroundColor: colorAt(position) }" aria-hidden="true"></span>
+        <span class="compartment-label">
+          <component :is="icons[category]" class="compartment-icon" aria-hidden="true" />
+          <span>{{ CATEGORY_LABELS[category] }}</span>
+        </span>
+      </button>
+    </template>
 
-      <div v-if="feedback" class="feedback-overlay">
-        <span v-if="feedback === 'correct'" style="color: green; font-size: 5rem">✓</span>
-        <span v-else style="color: red; font-size: 5rem">✗</span>
-      </div>
-    </div>
+    <button
+      v-if="simple && trial"
+      type="button"
+      class="simple-target"
+      :class="`position-${trial.targetPosition}`"
+      aria-label="Alvo"
+      :data-position="trial.targetPosition"
+      @pointerdown="pointer(trial.targetPosition, $event)"
+      @click="keyboardClick(trial.targetPosition, $event)"
+    ></button>
 
-    <div class="stimulus-area">
-      <div
-        v-if="currentStimulus && !feedback && !showModal"
-        class="clothing-item"
-        draggable="true"
-        @dragstart="handleDragStart($event, currentStimulus.item)"
-        @dragend="handleDragEnd"
-        @touchstart="onTouchStart"
-        @touchmove="onTouchMove"
-        @touchend="onTouchEnd"
-        :style="{ color: activeColor }"
-      >
-        <component :is="iconMap[currentStimulus.item]" class="svg-icon" />
-      </div>
+    <div class="stimulus">
+      <span v-if="feedback !== null" class="trial-feedback" :class="{ missed: !feedback }" role="status">
+        {{ feedback ? 'Acertou' : 'Tente de novo' }}
+      </span>
+      <component
+        :is="stimulusIcon"
+        v-else-if="stimulusIcon"
+        class="garment"
+        :style="{ color: stimulusColor }"
+        aria-hidden="true"
+      />
+      <span v-else class="fixation" aria-hidden="true">+</span>
     </div>
   </div>
 </template>
 
 <style scoped>
-.stroop-game {
-  width: 100%;
-  max-width: 1200px;
-  min-height: 600px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-
-.app-wrapper {
-  width: 100%;
-  display: flex;
-  justify-content: center;
-}
-
-.header {
-  text-align: center;
-  margin-bottom: 20px;
-  width: 100%;
-  min-height: 80px;
-}
-
-.phase-title {
-  color: #3949ab;
-  font-size: 22px;
-  font-weight: 700;
-  margin-bottom: 10px;
-}
-
-.trial-info {
-  color: #3949ab;
-  font-size: 16px;
-  margin-bottom: 15px;
-}
-
-.instructions {
-  background: #e8eaf6;
-  padding: 20px;
-  border-radius: 8px;
-  margin-bottom: 30px;
-  text-align: center;
-  font-size: 18px;
-  color: #1a237e;
-  border-left: 5px solid #3949ab;
-  font-weight: 500;
-}
-
-.wardrobe-container {
+.experiment {
+  isolation: isolate;
   position: relative;
-  aspect-ratio: 1;
-  width: 100%;
-  max-width: 480px;
-  background-color: #f0f0f0;
-  background-size: contain;
-  background-repeat: no-repeat;
-  background-position: center;
-  border-radius: 10px;
-  margin-bottom: 30px;
-  border: 1px solid #ddd;
-  flex-shrink: 0;
+  display: grid;
+  grid-template: repeat(2, 1fr) / repeat(2, 1fr);
+  align-items: stretch;
+  gap: clamp(72px, 16vw, 134px) clamp(72px, 18vw, 178px);
+  width: min(100%, 680px);
+  min-height: clamp(320px, 54vh, 490px);
+  padding: clamp(16px, 4vw, 40px);
+  overflow: hidden;
+  border: 1px solid #cfd7dc;
+  border-radius: 24px;
+  background: #e4e9ec;
+  user-select: none;
+  touch-action: manipulation;
 }
 
-.instruction-modal-overlay {
+.experiment-backdrop {
   position: absolute;
   inset: 0;
-
-  background: rgba(255, 255, 255, 0.9);
-
-  backdrop-filter: blur(5px);
-
-  z-index: 100;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  border-radius: 12px;
+  z-index: -1;
+  pointer-events: none;
 }
 
-.instruction-card {
-  background: white;
-  padding: 40px;
-  border-radius: 15px;
-  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.2);
-  text-align: center;
-  max-width: 500px;
-  border: 1px solid #eee;
-  animation: popIn 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
-}
-
-@keyframes popIn {
-  from {
-    transform: scale(0.8);
-    opacity: 0;
-  }
-
-  to {
-    transform: scale(1);
-    opacity: 1;
-  }
-}
-
-.instruction-text {
-  font-size: 1.2rem;
-  color: #555;
-  margin: 20px 0;
-  line-height: 1.6;
-}
-
-.btn-start {
-  background: #1a237e;
-
-  font-size: 1.1rem;
-  padding: 15px 40px;
-  margin-top: 20px;
-  animation: pulse 2s infinite;
-}
-
-@keyframes pulse {
-  0% {
-    box-shadow: 0 0 0 0 rgba(26, 35, 126, 0.4);
-  }
-
-  70% {
-    box-shadow: 0 0 0 10px rgba(26, 35, 126, 0);
-  }
-
-  100% {
-    box-shadow: 0 0 0 0 rgba(26, 35, 126, 0);
-  }
+.wardrobe .experiment-backdrop {
+  inset: 9px;
+  border: 10px solid #ac8e76;
+  border-radius: 14px;
+  background:
+    linear-gradient(90deg, transparent calc(50% - 3px), #ad9077 calc(50% - 3px) calc(50% + 3px), transparent calc(50% + 3px)),
+    linear-gradient(0deg, transparent calc(50% - 3px), #ad9077 calc(50% - 3px) calc(50% + 3px), transparent calc(50% + 3px)),
+    repeating-linear-gradient(92deg, #e4d4c4, #e4d4c4 16px, #dfcdbb 18px, #e5d5c6 27px);
 }
 
 .compartment {
-  position: absolute;
-  border: 3px dashed #333;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  position: relative;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 72px;
+  padding: 5px;
+  background: #fafafa;
+  color: #172b38;
+  border: 2px solid #9baab3;
+  border-radius: 14px;
+  box-shadow: 0 3px 0 #2439471e;
+  line-height: 1.12;
+  font-family: inherit;
+  font-weight: 700;
+  font-size: clamp(.85rem, 2.25vw, 1.3rem);
   cursor: pointer;
-  transition: transform 0.1s;
+  touch-action: manipulation;
 }
 
-.compartment.drag-over,
-.compartment.drag-over-mobile {
-  border-color: #333;
-  border-width: 4px;
-  transform: scale(1.05);
-  box-shadow: 0 5px 15px rgba(0, 0, 0, 0.2);
+.compartment:focus-visible, .simple-target:focus-visible {
+  outline: 3px solid #174986;
+  outline-offset: 3px;
 }
 
-.label {
-  font-size: 1.2rem;
-  font-weight: bold;
-  color: #333;
-  text-transform: uppercase;
-  padding: 2px 5px;
-  border-radius: 4px;
-  pointer-events: none;
-}
-
-.slot-1 {
-  left: 2%;
-  top: 25%;
-  width: 22%;
-  height: 45%;
-}
-
-.slot-2 {
-  left: 26%;
-  top: 25%;
-  width: 28%;
-  height: 45%;
-}
-
-.slot-3 {
-  left: 2%;
-  top: 72%;
-  width: 52%;
-  height: 14%;
-}
-
-.slot-4 {
-  left: 56%;
-  top: 25%;
-  width: 42%;
-  height: 73%;
-}
-
-.feedback-overlay {
+.swatch {
   position: absolute;
   inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(255, 255, 255, 0.7);
-  z-index: 10;
-  border-radius: 10px;
+  border-radius: 11px;
 }
 
-.stimulus-area {
-  min-height: 160px;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  width: 100%;
-}
-
-.clothing-item {
-  width: 150px;
-  height: 150px;
-  cursor: grab;
-  filter: drop-shadow(0 5px 15px rgba(0, 0, 0, 0.2));
-  transition:
-    color 0.2s ease,
-    transform 0.2s;
-  touch-action: none;
-
-  user-select: none;
-}
-
-.clothing-item:active {
-  cursor: grabbing;
-  transform: scale(1.1);
-}
-
-.clothing-item.dragging-active {
-  opacity: 0.5;
-
-  transform: scale(1.1);
-
-  z-index: 9999;
-  cursor: grabbing;
-
-  transition: none !important;
-
-  filter: drop-shadow(0 15px 30px rgba(0, 0, 0, 0.4));
-}
-
-.svg-icon {
-  width: 100%;
-  height: 100%;
+.compartment-label {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  min-width: 68px;
+  padding: 6px 9px;
+  background: #fafafa;
+  border: 1px solid #bdc8cf;
+  border-radius: 8px;
   pointer-events: none;
 }
 
-.opacity-50 {
-  opacity: 0.5;
+.compartment-icon {
+  width: clamp(26px, 5.6vw, 48px);
+  height: clamp(26px, 5.6vw, 48px);
+  color: #203844;
 }
 
-@media (max-width: 768px) {
-  .stroop-game {
-    min-height: auto;
-    padding-bottom: 20px;
-  }
-
-  .header {
-    margin-bottom: 10px;
-    min-height: auto;
-  }
-
-  .phase-title {
-    font-size: 18px;
-  }
-
-  .instructions {
-    font-size: 14px;
-    padding: 10px;
-    margin-bottom: 15px;
-    min-height: 60px;
-  }
-
-  .wardrobe-container {
-    max-width: 100%;
-    margin-bottom: 20px;
-
-    max-height: 60vh;
-  }
-
-  .label {
-    font-size: 0.8rem;
-    padding: 1px 3px;
-  }
-
-  .clothing-item {
-    width: 90px;
-    height: 90px;
-  }
-
-  .clothing-item.dragging-active {
-    transform: scale(1.05);
-  }
-
-  .stimulus-area {
-    min-height: 110px;
-  }
-
-  .feedback-overlay span {
-    font-size: 3rem !important;
-  }
+.stimulus {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: clamp(60px, 13vw, 104px);
+  height: clamp(60px, 13vw, 104px);
+  display: grid;
+  place-items: center;
+  transform: translate(-50%, -50%);
+  background: #fafafa;
+  border: 1px solid #bbc7cf;
+  border-radius: 18px;
+  pointer-events: none;
 }
 
-@media (max-width: 380px) {
-  .clothing-item {
-    width: 75px;
-    height: 75px;
+.garment {
+  width: 74%;
+  height: 74%;
+}
+
+.fixation {
+  font-size: 2.2rem;
+  font-weight: 600;
+  color: #465764;
+}
+
+.position-0 { grid-area: 1 / 1; }
+.position-1 { grid-area: 1 / 2; }
+.position-2 { grid-area: 2 / 1; }
+.position-3 { grid-area: 2 / 2; }
+
+.simple-target {
+  place-self: center;
+  width: 72px;
+  height: 72px;
+  border: 3px solid #0f4a60;
+  border-radius: 50%;
+  background: #1a7586;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.trial-feedback {
+  width: max-content;
+  max-width: 172px;
+  padding: 10px 12px;
+  border: 2px solid #39774c;
+  border-radius: 10px;
+  background: #edf6eb;
+  color: #265036;
+  font-weight: 800;
+}
+
+.trial-feedback.missed {
+  border-color: #a26826;
+  background: #fdf4e7;
+  color: #704919;
+}
+
+@media (max-width: 490px) {
+  .experiment {
+    gap: 70px 62px;
+    border-radius: 14px;
   }
 
-  .label {
-    font-size: 0.7rem;
-    font-weight: 800;
+  .wardrobe .experiment-backdrop {
+    inset: 5px;
+    border-width: 6px;
   }
 }
 </style>

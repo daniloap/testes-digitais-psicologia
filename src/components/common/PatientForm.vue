@@ -11,7 +11,7 @@ const emit = defineEmits<{
 const store = useAssessmentStore();
 
 
-const formData = ref<Participant>({
+const formData = ref<Omit<Participant, 'age'> & { age: number | '' }>({
   name: '',
   age: '',
   gender: '',
@@ -19,9 +19,10 @@ const formData = ref<Participant>({
 });
 
 function handleSubmit() {
-  if (!formData.value.name || !formData.value.age) return;
+  const { age, ...participant } = formData.value;
+  if (!participant.name || !age) return;
 
-  store.setParticipant(formData.value);
+  store.setParticipant({ ...participant, age });
   emit('start');
 }
 </script>

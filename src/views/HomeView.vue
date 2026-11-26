@@ -1,44 +1,35 @@
 <script setup lang="ts">
-import { useRouter } from 'vue-router'
+import { RouterLink } from 'vue-router'
 import stroopIcon from '@/assets/svg/stroop_icon.svg'
 import matchstickIcon from '@/assets/svg/matchstick_icon.svg'
 
-const router = useRouter()
-
-function goToStroop() {
-  router.push('/stroop')
-}
-
-function goToMatchsticks() {
-  router.push('/matchsticks')
-}
 </script>
 
 <template>
   <div class="home-wrapper">
     <div class="header">
-      <h1>Testes Psicológicos Digitais</h1>
-      <p>Selecione o teste que deseja realizar.</p>
+      <h1>Tarefas digitais de psicologia</h1>
+      <p>Selecione uma tarefa.</p>
     </div>
 
     <div class="cards-container">
-      <div class="test-card" @click="goToStroop">
+      <RouterLink class="test-card" to="/stroop">
         <div class="card-icon">
           <stroopIcon class="svg-icon" alt="Ícone de Camisa" />
         </div>
-        <h2>Teste de Stroop</h2>
-        <p>Avaliação da atenção seletiva, controle inibitório e flexibilidade cognitiva.</p>
-        <button class="btn">Iniciar Teste</button>
-      </div>
+        <h2>Tarefa de interferência</h2>
+        <p>Classificação de roupas para pesquisa em controle de interferência.</p>
+        <span class="btn">Abrir tarefa</span>
+      </RouterLink>
 
-      <div class="test-card" @click="goToMatchsticks">
+      <RouterLink class="test-card" to="/matchsticks">
         <div class="card-icon">
           <matchstickIcon class="svg-icon" alt="Ícone de Palito" />
         </div>
         <h2>Teste do Palito</h2>
         <p>Avaliação de habilidades construtivas e visuomotoras.</p>
-        <button class="btn">Iniciar Teste</button>
-      </div>
+        <span class="btn">Abrir tarefa</span>
+      </RouterLink>
     </div>
   </div>
 </template>
@@ -81,6 +72,7 @@ function goToMatchsticks() {
 }
 
 .test-card {
+  text-decoration: none;
   background: white;
   border-radius: 15px;
   padding: 30px;
