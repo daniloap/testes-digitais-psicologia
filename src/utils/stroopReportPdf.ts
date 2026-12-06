@@ -260,18 +260,19 @@ export async function createReportPdf(report: SessionReport, generatedAt = new D
   if (report.errors.length > 0) {
     heading('Erros em tentativas incongruentes', 24)
     const share = (count: number, rate: number | null) => rate === null ? '' : `${count} (${formatDecimal(rate)}%)`
+    // Files of protocol 2.0 had no background colour: the column is left out.
     table(
       [
-        { title: 'Etapa', width: 70 },
+        { title: 'Etapa', width: report.hasBackground ? 70 : 110 },
         { title: 'Tentativas incongruentes', width: 28, align: 'right' },
         { title: 'Erros pela outra dimensão', width: 40, align: 'right' },
-        { title: 'Erros pelo fundo', width: 40, align: 'right' },
+        ...(report.hasBackground ? [{ title: 'Erros pelo fundo', width: 40, align: 'right' as const }] : []),
       ],
       report.errors.map((row) => [
         row.label,
         String(row.incongruent),
         share(row.distractorErrors, row.rate),
-        share(row.backgroundErrors, row.backgroundRate),
+        ...(report.hasBackground ? [share(row.backgroundErrors, row.backgroundRate)] : []),
       ]),
     )
   }
@@ -288,11 +289,11 @@ export async function createReportPdf(report: SessionReport, generatedAt = new D
   heading('Resumo por condição', 30)
   table(
     [
-      { title: 'Condição', width: 46 },
+      { title: 'Condição', width: report.hasBackground ? 46 : 58 },
       { title: 'Válidas', width: 12, align: 'right' },
       { title: 'Acertos', width: 12, align: 'right' },
       { title: 'Erros: outra dimensão', width: 16, align: 'right' },
-      { title: 'Erros: fundo', width: 12, align: 'right' },
+      ...(report.hasBackground ? [{ title: 'Erros: fundo', width: 12, align: 'right' as const }] : []),
       { title: 'Outros erros', width: 12, align: 'right' },
       { title: 'Omissões', width: 15, align: 'right' },
       { title: 'Excluídas', width: 15, align: 'right' },
@@ -304,7 +305,7 @@ export async function createReportPdf(report: SessionReport, generatedAt = new D
       String(cell.eligible),
       String(cell.correct),
       String(cell.distractorErrors),
-      String(cell.backgroundErrors),
+      ...(report.hasBackground ? [String(cell.backgroundErrors)] : []),
       String(cell.otherErrors),
       String(cell.omissions),
       String(cell.excluded),

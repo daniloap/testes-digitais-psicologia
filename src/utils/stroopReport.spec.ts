@@ -98,6 +98,28 @@ describe('individual report', () => {
     expect(report.warnings.every((warning) => warning.includes('% de acertos'))).toBe(true)
   })
 
+  it('names the distractors of the protocol that produced the session', () => {
+    const current = report.narrative.join(' ')
+    expect(current).toContain('Regra da cor, com o desenho e a cor do fundo como distratores.')
+    expect(current).toContain('Regra da figura, com a cor da figura e a cor do fundo como distratores.')
+    const guide = (source: typeof report, label: string) => source.guide.find((item) => item.label === label)!.value
+    expect(guide(report, 'Interferência')).toContain('a cor do fundo')
+    expect(guide(report, 'Facilitação')).toContain('a cor do fundo')
+
+    // A file of protocol 2.0 keeps the wording of a sample without background colour.
+    const old = buildSessionReport({ ...session, schemaVersion: 3 })
+    const previous = old.narrative.join(' ')
+    expect(previous).toContain('Regra da cor, com a figura como distrator.')
+    expect(previous).toContain('Regra da figura, com a cor como distrator.')
+    expect([...old.narrative, ...old.guide.map((item) => item.value)].join(' ')).not.toContain('fundo')
+    expect(old.contrasts.map((entry) => entry.percent)).toEqual(report.contrasts.map((entry) => entry.percent))
+    expect(report.hasBackground).toBe(true)
+    expect(report.qualityFacts.map((fact) => fact.label)).toContain('Erros pelo fundo')
+    expect(old.hasBackground).toBe(false)
+    expect(old.qualityFacts.map((fact) => fact.label)).not.toContain('Erros pelo fundo')
+    expect(old.qualityFacts).toHaveLength(report.qualityFacts.length - 1)
+  })
+
   it('formats signed values without a signed zero', () => {
     expect(formatSigned(14.84, '%')).toBe('+14,8%')
     expect(formatSigned(-4.6)).toBe('-4,6')

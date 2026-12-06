@@ -117,6 +117,8 @@ export interface SessionReport {
   version: string
   sessionId: string
   fileStem: string
+  /** False for files of protocol 2.0, whose sample had no background colour. */
+  hasBackground: boolean
   facts: ReportFact[]
   quality: ReportQuality
   qualityFacts: ReportFact[]
@@ -482,9 +484,9 @@ function buildQuality(session: ResearchSession): ReportQuality {
   }
 }
 
-function qualityFacts(quality: ReportQuality): ReportFact[] {
+function qualityFacts(quality: ReportQuality, hasBackground: boolean): ReportFact[] {
   const accuracy = quality.accuracy === null ? '' : ` (${formatDecimal(100 * quality.accuracy)}%)`
-  return [
+  const facts: ReportFact[] = [
     { label: 'Tentativas registradas', value: integer.format(quality.recorded) },
     { label: 'Acertos nas tentativas válidas', value: `${integer.format(quality.correct)} de ${integer.format(quality.eligible)}${accuracy}` },
     { label: 'Erros pela outra dimensão', value: integer.format(quality.distractorErrors) },
@@ -497,6 +499,7 @@ function qualityFacts(quality: ReportQuality): ReportFact[] {
     { label: 'Toques fora das caixas', value: integer.format(quality.touchesOutside) },
     { label: 'Atraso de quadro (mediana)', value: quality.medianFrameDelayMs === null ? 'Não registrado' : `${formatMs(quality.medianFrameDelayMs)} ms` },
   ]
+  return hasBackground ? facts : facts.filter((fact) => fact.label !== 'Erros pelo fundo')
 }
 
 function buildWarnings(session: ResearchSession, quality: ReportQuality, cells: ReportCell[]): string[] {
@@ -535,6 +538,8 @@ function buildNarrative(
   const errorOf = (key: string) => errors.find((row) => row.key === key && row.incongruent > 0)
   const narrative: string[] = []
   if (quality.recorded === 0) return ['A sessão não tem tentativas registradas.']
+  // Protocol 3.0 (schema 4) added the background colour of the sample as a second distractor.
+  const withBackground = session.schemaVersion >= 4
 
   const validity = [
     `A sessão registrou ${plural(quality.recorded, 'tentativa', 'tentativas')}, com ${plural(quality.correct, 'acerto', 'acertos')} em ${plural(quality.eligible, 'tentativa válida', 'tentativas válidas')}` +
@@ -549,7 +554,9 @@ function buildNarrative(
   const dominance = contrast('dominance')
   if (dominance) {
     const reading = dominance.reading === 'above'
-      ? 'Nesta sessão a cor foi a dimensão mais rápida. Espera-se, portanto, que a cor interfira na regra da figura mais do que a figura na regra da cor.'
+      ? withBackground
+        ? 'Nesta sessão a cor foi a dimensão mais rápida. Espera-se, portanto, que as cores interfiram na regra da figura. Na regra da cor, a cor do fundo é um distrator da mesma dimensão da resposta.'
+        : 'Nesta sessão a cor foi a dimensão mais rápida. Espera-se, portanto, que a cor interfira na regra da figura mais do que a figura na regra da cor.'
       : dominance.reading === 'below'
         ? 'Nesta sessão a figura foi a dimensão mais rápida.'
         : 'A sessão não distingue a velocidade das duas dimensões.'
@@ -562,7 +569,10 @@ function buildNarrative(
     const congruency = contrast(`congruency-${rule}`)
     const row = errorOf(rule)
     if (!interference && !facilitation && !congruency && !row) continue
-    const parts = [`Regra da ${RULE_NAMES[rule]}, com a ${rule === 'color' ? 'figura' : 'cor'} como distrator.`]
+    const distractors = withBackground
+      ? `com ${rule === 'color' ? 'o desenho' : 'a cor da figura'} e a cor do fundo como distratores`
+      : `com a ${rule === 'color' ? 'figura' : 'cor'} como distrator`
+    const parts = [`Regra da ${RULE_NAMES[rule]}, ${distractors}.`]
     if (interference) parts.push(`Interferência (incongruente frente a neutra): ${describe(interference)}.`)
     if (facilitation) parts.push(`Facilitação (neutra frente a congruente): ${describe(facilitation)}.`)
     if (congruency) parts.push(`Efeito total de congruência: ${describe(congruency)}.`)
@@ -571,7 +581,9 @@ function buildNarrative(
       interference && facilitation && congruency && congruency.reading === 'above' &&
       facilitation.reading === 'above' && facilitation.percent! > interference.percent!
     ) {
-      parts.push('A maior parte do efeito total veio da rapidez nas tentativas congruentes, em que a amostra é idêntica à caixa correta.')
+      parts.push(withBackground
+        ? 'A maior parte do efeito total veio da rapidez nas tentativas congruentes, em que o desenho, a cor da figura e a cor do fundo indicam a mesma caixa.'
+        : 'A maior parte do efeito total veio da rapidez nas tentativas congruentes, em que a amostra é idêntica à caixa correta.')
     }
     if (row) parts.push(`Erros em ${plural(row.incongruent, 'tentativa incongruente', 'tentativas incongruentes')}: ${describeErrors(row)}.`)
     narrative.push(parts.join(' '))
@@ -607,9 +619,9 @@ const GUIDE: ReportFact[] = [
   { label: 'Latência', value: 'Tempo entre o aparecimento do estímulo e o toque. Entram apenas acertos válidos, entre 150 e 8.000 ms. Cada condição é resumida pela mediana.' },
   { label: 'Linhas de base', value: 'Alvo simples: velocidade do toque, sem escolha. Só cores e só figuras: escolha em uma única dimensão, sem conflito.' },
   { label: 'Condições', value: 'Congruente: figura, cor da figura e cor do fundo pertencem à caixa correta. Neutra: o que deve ser ignorado não pertence a nenhuma caixa, e o fundo é branco. Incongruente: a outra dimensão da figura pertence a uma segunda caixa e a cor do fundo, a uma terceira.' },
-  { label: 'Interferência', value: 'Incongruente frente a neutra. É o custo de conter a dimensão ignorada e o índice mais próximo do efeito Stroop.' },
-  { label: 'Facilitação', value: 'Neutra frente a congruente. É o ganho quando as duas dimensões indicam a mesma caixa.' },
-  { label: 'Efeito total de congruência', value: 'Incongruente frente a congruente. Soma interferência e facilitação, por isso tende a ser maior que a interferência.' },
+  { label: 'Interferência', value: 'Incongruente frente a neutra. É o custo de conter a outra dimensão da figura e a cor do fundo, e o índice mais próximo do efeito Stroop. A tentativa neutra tem fundo branco, portanto o índice inclui o efeito da presença de um fundo colorido.' },
+  { label: 'Facilitação', value: 'Neutra frente a congruente. É o ganho quando o desenho, a cor da figura e a cor do fundo indicam a mesma caixa. Também inclui o efeito da presença de um fundo colorido.' },
+  { label: 'Efeito total de congruência', value: 'Incongruente frente a congruente, as duas com fundo colorido. Soma interferência e facilitação, por isso tende a ser maior que a interferência.' },
   { label: 'Erros em tentativas incongruentes', value: 'Pela outra dimensão: toque na caixa indicada pela dimensão da figura que devia ser ignorada, sinal de resposta pela outra regra. Pelo fundo: toque na caixa que tem a cor do fundo. Só as tentativas incongruentes mostram o que guiou a resposta.' },
   { label: 'Custo de troca e custo de mistura', value: 'Troca: primeira tentativa depois da mudança de regra frente à segunda. Mistura: repetições da alternância frente às tentativas congruentes e incongruentes dos blocos de uma regra.' },
   { label: 'Diferença em porcentagem', value: 'Diferença entre as medianas do logaritmo da latência, em porcentagem: quanto a primeira condição da comparação foi mais lenta (valor positivo) ou mais rápida (valor negativo) que a segunda.' },
@@ -618,6 +630,9 @@ const GUIDE: ReportFact[] = [
 
 // Protocol 2.0 (schema 3) had no background colour in the sample.
 const OLD_GUIDE: Record<string, string> = {
+  'Interferência': 'Incongruente frente a neutra. É o custo de conter a dimensão ignorada e o índice mais próximo do efeito Stroop.',
+  'Facilitação': 'Neutra frente a congruente. É o ganho quando as duas dimensões indicam a mesma caixa.',
+  'Efeito total de congruência': 'Incongruente frente a congruente. Soma interferência e facilitação, por isso tende a ser maior que a interferência.',
   'Condições': 'Congruente: cor e figura da amostra pertencem à mesma caixa. Neutra: a dimensão ignorada não pertence a nenhuma caixa. Incongruente: a dimensão ignorada pertence a outra caixa.',
   'Erros em tentativas incongruentes': 'Pela outra dimensão: toque na caixa indicada pela dimensão que devia ser ignorada, sinal de resposta pela outra regra. Só as tentativas incongruentes mostram o que guiou a resposta.',
 }
@@ -823,6 +838,7 @@ export function buildSessionReport(session: ResearchSession): SessionReport {
   ].filter((row) => row.incongruent > 0)
   const quality = buildQuality(session)
   const listed = cells.filter((cell) => cell.listed && cell.recorded > 0)
+  const hasBackground = session.schemaVersion >= 4
   return {
     version: session.version,
     sessionId: session.sessionId,
@@ -830,13 +846,14 @@ export function buildSessionReport(session: ResearchSession): SessionReport {
       .replace(/[^A-Za-z0-9_-]/g, ''),
     facts: buildFacts(session, quality),
     quality,
-    qualityFacts: qualityFacts(quality),
+    hasBackground,
+    qualityFacts: qualityFacts(quality, hasBackground),
     warnings: buildWarnings(session, quality, cells),
     narrative: buildNarrative(session, quality, byKey, contrasts, errors),
     cells: listed,
     contrasts,
     errors,
-    guide: session.schemaVersion >= 4 ? GUIDE : GUIDE.map((item) => OLD_GUIDE[item.label] ? { label: item.label, value: OLD_GUIDE[item.label]! } : item),
+    guide: hasBackground ? GUIDE : GUIDE.map((item) => OLD_GUIDE[item.label] ? { label: item.label, value: OLD_GUIDE[item.label]! } : item),
     caution: CAUTION,
     distribution: distributionScene(cells),
     sequence: sequenceScene(trials),
