@@ -29,7 +29,7 @@ Nas versões 1.x a pessoa tocava a caixa da peça de roupa mostrada no centro. A
 ### Estímulos
 
 - **Cores das caixas:** dourado, azul, verde e vermelho, com luminosidade aproximadamente igual (CIELAB L* 57, D65). O cinza de mesma luminosidade é a cor neutra, que não pertence a nenhuma caixa.
-- **Figuras:** banco de 20 peças conexas de 8 pixels em grade 5 x 5, sem buracos, sem simetria e sem barra reta de 5 pixels. Nenhuma é rotação ou reflexo de outra. O banco tem cinco conjuntos de quatro (`f01` a `f04`, `f05` a `f08`, e assim por diante). Dentro de um conjunto, duas figuras diferem em pelo menos 8 dos 16 pixels que poderiam ter em comum.
+- **Figuras:** banco de 20 peças conexas de 8 pixels em grade 5 x 5, sem buracos, sem simetria e sem barra reta de 5 pixels. Nenhuma é rotação ou reflexo de outra. O banco tem cinco conjuntos de quatro (`f01` a `f04`, `f05` a `f08`, e assim por diante). Dentro de um conjunto, duas figuras têm no máximo 4 dos seus 8 pixels na mesma posição da grade.
 - **Caixas:** fundo branco, com uma figura do conjunto da sessão em uma das quatro cores.
 - **Amostra:** uma figura colorida, sobre fundo branco ou sobre fundo com a cor de uma caixa. Sobre fundo colorido a figura recebe um contorno branco, porque as cores têm a mesma luminosidade.
 
