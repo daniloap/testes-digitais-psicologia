@@ -178,7 +178,9 @@ describe('research session recovery', () => {
     const session = createResearchSession({ plan, version: 'pilot-1' })
     const outcome = recordTrial(trial, { responsePosition: 0, onsetMs: 100, responseMs: 550 })
     appendResearchTrial(session, outcome, { committedAtMs: 551 })
-    appendResearchEvent(session, { type: 'block-paused', atMs: 900 })
+    // Later than any clock reading the test run itself can produce.
+    const lastRecordedMs = 86_400_000
+    appendResearchEvent(session, { type: 'block-paused', atMs: lastRecordedMs })
 
     const restored = JSON.parse(researchJson(session))
     const closed = closeUnloadedSession(restored, '2026-12-05T18:30:00.000Z')
@@ -188,7 +190,7 @@ describe('research session recovery', () => {
       sequence: 4,
       type: 'session-ended',
       reason: 'page-unloaded',
-      atMs: 900,
+      atMs: lastRecordedMs,
     })
     expect(restored.status).toBe('in-progress')
 
