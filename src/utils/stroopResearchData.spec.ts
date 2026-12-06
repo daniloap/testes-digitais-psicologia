@@ -24,7 +24,8 @@ const plan: CreateResearchSessionInput['plan'] = {
   list: 'B',
   seed: 30712,
   colorByPosition: ['blue', 'red', 'green', 'amber'],
-  figureByPosition: ['f3', 'f1', 'f4', 'f2'],
+  figureByPosition: ['f07', 'f05', 'f08', 'f06'],
+  figureSet: 2,
   ruleOrder: ['color', 'figure'],
 }
 
@@ -37,9 +38,11 @@ const trial: Trial = {
   condition: 'incongruent',
   transition: null,
   sampleColor: 'blue',
-  sampleFigure: 'f2',
+  sampleFigure: 'f06',
+  sampleBackground: 'red',
   targetPosition: 0,
   distractorPosition: 3,
+  backgroundPosition: 1,
 }
 
 describe('research session records', () => {
@@ -78,7 +81,9 @@ describe('research session records', () => {
       frameDelayMs: 16.7,
       responsePosition: 3,
       sampleColor: 'blue',
-      sampleFigure: 'f2',
+      sampleFigure: 'f06',
+      sampleBackground: 'red',
+      backgroundPosition: 1,
     }])
     expect(partial.events.map((event: { sequence: number }) => event.sequence)).toEqual([1, 3])
 
@@ -214,7 +219,7 @@ describe('research session recovery', () => {
     appendResearchEvent(session, { type: 'block-started', atMs: 400, blockId: trial.blockId })
     appendResearchTrial(session, recordTrial(trial, { responsePosition: 0, onsetMs: 500.5, responseMs: 1210.25 }), { committedAtMs: 1215, frameDelayMs: 16.7, pointerType: 'touch' })
     appendResearchTrial(session, recordTrial({ ...trial, id: 'color-1-2', index: 2 }, { responsePosition: 3, onsetMs: 1800, responseMs: 2400, technicalFlags: ['blur', 'resize'] }), { committedAtMs: 2404 })
-    appendResearchTrial(session, recordTrial({ ...trial, id: 'simple-1', blockId: 'simple', kind: 'simple', rule: null, condition: 'simple', sampleColor: null, sampleFigure: null, distractorPosition: null }, { responsePosition: null, onsetMs: 3000, responseMs: null }))
+    appendResearchTrial(session, recordTrial({ ...trial, id: 'simple-1', blockId: 'simple', kind: 'simple', rule: null, condition: 'simple', sampleColor: null, sampleFigure: null, sampleBackground: null, distractorPosition: null, backgroundPosition: null }, { responsePosition: null, onsetMs: 3000, responseMs: null }))
     appendResearchEvent(session, { type: 'block-paused', atMs: 3100, reason: 'blur', blockId: 'simple', trialId: 'simple-1' })
     completeResearchSession(session, 'interrupted')
 
@@ -233,6 +238,37 @@ describe('research session recovery', () => {
     const old = { ...JSON.parse(researchJson(createResearchSession({ plan, version: 'pilot-1' }))), schemaVersion: 2 }
     expect(() => parseResearchFile(JSON.stringify(old))).toThrow('esquema 2')
     const session = createResearchSession({ plan, version: 'pilot-1' })
-    expect(() => parseResearchCsv(researchCsv(session).replace(/^(\uFEFF[^\r]*\r\n)3,/, '$12,'))).toThrow('esquema 2')
+    expect(() => parseResearchCsv(researchCsv(session).replace(/^(\uFEFF[^\r]*\r\n)\d,/, '$12,'))).toThrow('esquema 2')
+  })
+
+  it('opens files of protocol 2.0, which had no background colour', () => {
+    const session = createResearchSession({ plan, version: '2.0.0-pilot' })
+    appendResearchTrial(session, recordTrial(trial, { responsePosition: 3, onsetMs: 100, responseMs: 900 }))
+    appendResearchTrial(session, recordTrial({ ...trial, id: 'simple-1', blockId: 'simple', kind: 'simple', rule: null, condition: 'simple', sampleColor: null, sampleFigure: null, sampleBackground: null, distractorPosition: null, backgroundPosition: null }, { responsePosition: 0, onsetMs: 1500, responseMs: 1900 }))
+    const old = JSON.parse(researchJson(session))
+    old.schemaVersion = 3
+    delete old.figureSet
+    for (const record of old.recordedTrials) {
+      delete record.sampleBackground
+      delete record.backgroundPosition
+    }
+    const fromJson = parseResearchFile(JSON.stringify(old))
+    expect(fromJson).toMatchObject({ schemaVersion: 3, figureSet: null })
+    expect(fromJson.recordedTrials.map((record) => [record.sampleBackground, record.backgroundPosition])).toEqual([['white', null], [null, null]])
+
+    const header = researchCsv(session).split('\r\n')[0]!.replace(/^\uFEFF/, '').split(',')
+    const drop = ['figure_set', 'sample_background', 'background_position'].map((name) => header.indexOf(name))
+    const oldCsv = researchCsv(session).replace(/^\uFEFF/, '').split('\r\n').filter(Boolean).map((line, index) => {
+      // No value of this session has a comma, so a plain split is enough here.
+      const cells = line.split(',').filter((_, column) => !drop.includes(column))
+      if (index > 0) cells[0] = '3'
+      return cells.join(',')
+    }).join('\r\n')
+    const fromCsv = parseResearchCsv(oldCsv)
+    expect(fromCsv).toMatchObject({ schemaVersion: 3, figureSet: null })
+    expect(fromCsv.recordedTrials.map((record) => [record.outcome, record.sampleBackground, record.backgroundPosition])).toEqual([
+      ['distractor-error', 'white', null],
+      ['correct', null, null],
+    ])
   })
 })

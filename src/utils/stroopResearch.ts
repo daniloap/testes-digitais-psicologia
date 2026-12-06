@@ -1,4 +1,4 @@
-export const PROTOCOL_VERSION = '2.0.0-pilot'
+export const PROTOCOL_VERSION = '3.0.0-pilot'
 
 // Colours of the response keys, with approximately equal luminance in sRGB (CIELAB L* 57,
 // D65). Verify on the study tablet. Colour is a response dimension in this task, so every
@@ -14,20 +14,42 @@ export type ColorId = keyof typeof PALETTE
 // Achromatic colour of the same lightness, shown where the colour must point to no key.
 export const NEUTRAL_COLOR = { label: 'Cinza', hex: '#898989' } as const
 
-// Nonsense figures on a 5 x 5 pixel grid: one connected piece of 12 pixels, without holes
-// or symmetry, chosen to look unlike each other at a glance. f1 to f4 belong to the
-// response keys; f0 belongs to no key and carries the colour in neutral trials.
+// Nonsense figures on a 5 x 5 pixel grid: one connected piece of 8 pixels, without holes,
+// without symmetry and without a straight bar of 5 pixels. No figure is a rotation or a
+// mirror image of another. The bank has five sets of four: in a session one set belongs
+// to the response keys and the other sixteen figures carry the colour in neutral trials.
+// Within a set, any two figures differ in at least 8 of the 16 pixels they could share.
 export const FIGURES = {
-  f0: ['01000', '11000', '10000', '10111', '11110'],
-  f1: ['11000', '11100', '00111', '01100', '01100'],
-  f2: ['10000', '10110', '11110', '00011', '00011'],
-  f3: ['00001', '00011', '11010', '11110', '00110'],
-  f4: ['00111', '00111', '00110', '01100', '11000'],
+  f01: ['01010', '01110', '00110', '00010', '00000'],
+  f02: ['00100', '00110', '01100', '11000', '10000'],
+  f03: ['01000', '11000', '01110', '00100', '00100'],
+  f04: ['10000', '10000', '10000', '11110', '01000'],
+  f05: ['01110', '00100', '01110', '01000', '00000'],
+  f06: ['00000', '00001', '11011', '01110', '00000'],
+  f07: ['00100', '11110', '10010', '10000', '00000'],
+  f08: ['10000', '11100', '00100', '00100', '00110'],
+  f09: ['00010', '00010', '01110', '01000', '11000'],
+  f10: ['01000', '01100', '00110', '00110', '00100'],
+  f11: ['00000', '00001', '11101', '00111', '00000'],
+  f12: ['10100', '11110', '01000', '01000', '00000'],
+  f13: ['00000', '11100', '10000', '11110', '00000'],
+  f14: ['00000', '11001', '01111', '00001', '00000'],
+  f15: ['00110', '00010', '01110', '00110', '00000'],
+  f16: ['01100', '00110', '11100', '10000', '00000'],
+  f17: ['10000', '10000', '11000', '01000', '01110'],
+  f18: ['00000', '00111', '11110', '00010', '00000'],
+  f19: ['00100', '01100', '00100', '11110', '00000'],
+  f20: ['11000', '01110', '00011', '00001', '00000'],
 } as const
 export type FigureId = keyof typeof FIGURES
-export const KEY_FIGURES = ['f1', 'f2', 'f3', 'f4'] as const
-export type KeyFigure = (typeof KEY_FIGURES)[number]
-export const NEUTRAL_FIGURE: FigureId = 'f0'
+export type KeyFigure = FigureId
+export const FIGURE_SETS: readonly (readonly FigureId[])[] = [
+  ['f01', 'f02', 'f03', 'f04'],
+  ['f05', 'f06', 'f07', 'f08'],
+  ['f09', 'f10', 'f11', 'f12'],
+  ['f13', 'f14', 'f15', 'f16'],
+  ['f17', 'f18', 'f19', 'f20'],
+]
 
 export const TIMING = {
   anticipationMs: 150,
@@ -54,6 +76,8 @@ export type BlockKind = 'simple' | 'baseline' | 'training' | 'scored' | 'switchi
 export type KeyDisplay = 'none' | 'color' | 'figure' | 'both'
 export type SampleColor = ColorId | 'gray'
 export type SampleFigure = FigureId | 'patch'
+// Colour behind the sample: white, or the colour of one of the keys.
+export type SampleBackground = ColorId | 'white'
 export type TechnicalFlag =
   | 'visibility'
   | 'blur'
@@ -71,8 +95,12 @@ interface TrialDesign {
   transition: Transition | null
   sampleColor: SampleColor | null
   sampleFigure: SampleFigure | null
+  sampleBackground: SampleBackground | null
   targetPosition: number
+  // Key of the other attribute of the figure, and key that has the colour of the
+  // background; both are set only in incongruent trials.
   distractorPosition: number | null
+  backgroundPosition: number | null
 }
 
 export interface Trial extends TrialDesign {
@@ -99,6 +127,7 @@ export interface SessionPlan {
   seed: number
   colorByPosition: ColorId[]
   figureByPosition: KeyFigure[]
+  figureSet: number
   ruleOrder: Rule[]
   blocks: Block[]
 }
@@ -113,6 +142,7 @@ export interface TrialInput {
 export type TrialOutcome =
   | 'correct'
   | 'distractor-error'
+  | 'background-error'
   | 'other-error'
   | 'omission'
   | 'anticipation'
@@ -158,6 +188,7 @@ export interface ConditionSummary {
   eligibleCount: number
   correctCount: number
   distractorErrorCount: number
+  backgroundErrorCount: number
   otherErrorCount: number
   omissionCount: number
   anticipationCount: number
@@ -204,7 +235,14 @@ type Random = () => number
 
 interface Keys {
   colors: readonly ColorId[]
-  figures: readonly KeyFigure[]
+  figures: readonly FigureId[]
+  neutral: readonly FigureId[]
+}
+
+// Place of each figure of the set and colour of each key.
+interface KeyArrangement {
+  figures: number[]
+  colors: ColorId[]
 }
 
 function hash(text: string): number {
@@ -247,7 +285,7 @@ function permutations<T>(values: readonly T[]): T[][] {
 // colour takes every position 6 times, and every figure shares a key with every colour
 // 6 times. The search pairs each order of the figures with one figure-to-colour pairing
 // so that the resulting orders of the colours are also all different.
-function balancedKeyAssignments(random: Random): Keys[] {
+function balancedKeyAssignments(random: Random): KeyArrangement[] {
   const figureOrders = shuffle(permutations(POSITIONS), random)
   const pairings = shuffle(permutations(POSITIONS), random)
   const usedPairings = new Set<string>()
@@ -274,52 +312,109 @@ function balancedKeyAssignments(random: Random): Keys[] {
 
   if (!place(0)) throw new Error('Não foi possível balancear as caixas de resposta.')
   return figureOrders.map((figures, index) => ({
-    figures: figures.map((figure) => KEY_FIGURES[figure]!),
+    figures: [...figures],
     colors: colorOrders[index]!.map((color) => COLORS[color]!),
   }))
 }
 
 const KEY_ASSIGNMENTS = balancedKeyAssignments(seededRandom(hash(`${PROTOCOL_VERSION}/keys`)))
 
-// A stimulus with both dimensions. Under the colour rule the colour belongs to the target
-// key and the figure belongs to the same key (congruent), to another key (incongruent) or
-// to no key (neutral, f0). Under the figure rule the roles are exchanged, and the neutral
-// colour is grey.
-function bivalent(
-  rule: Rule,
-  condition: 'congruent' | 'incongruent' | 'neutral',
-  target: number,
-  distractor: number | null,
-  keys: Keys,
-): TrialDesign {
-  const ignored = condition === 'incongruent' && distractor !== null ? distractor : target
-  const neutral = condition === 'neutral'
-  return {
-    rule,
-    condition,
-    transition: null,
-    sampleColor: rule === 'color' ? keys.colors[target]! : neutral ? 'gray' : keys.colors[ignored]!,
-    sampleFigure: rule === 'figure' ? keys.figures[target]! : neutral ? NEUTRAL_FIGURE : keys.figures[ignored]!,
-    targetPosition: target,
-    distractorPosition: condition === 'incongruent' ? distractor : null,
+// Figures that belong to no key, in shuffled rounds, so that the neutral trials of a
+// session show as many different figures as the bank allows.
+function neutralSupply(keys: Keys, random: Random): () => FigureId {
+  let round: FigureId[] = []
+  return () => {
+    if (round.length === 0) round = shuffle(keys.neutral, random)
+    return round.pop()!
   }
 }
 
-// Two blocks of 30 trials for one rule. Each block has 12 congruent trials (every target
-// 3 times), 12 incongruent trials (every ordered pair of target and distractor once) and
-// 6 neutral trials; over the two blocks every target is neutral 3 times.
+interface StimulusOptions {
+  distractor?: number | undefined
+  background?: number | undefined
+  neutralFigure?: FigureId | undefined
+}
+
+// A sample with three attributes: the figure, its colour and the colour of the background.
+// Congruent: the three belong to the target key. Neutral: the ignored attributes belong
+// to no key (a figure of the neutral pool under the colour rule, grey under the figure
+// rule) and the background is white. Incongruent: the three attributes belong to three
+// different keys. The other attribute of the figure points to the distractor key and the
+// background to a third key, so the same kind of sample serves both rules.
+function stimulus(
+  rule: Rule,
+  condition: 'congruent' | 'incongruent' | 'neutral',
+  target: number,
+  keys: Keys,
+  options: StimulusOptions = {},
+): TrialDesign {
+  const base = { rule, condition, transition: null, targetPosition: target }
+  if (condition === 'congruent') {
+    return {
+      ...base,
+      sampleColor: keys.colors[target]!,
+      sampleFigure: keys.figures[target]!,
+      sampleBackground: keys.colors[target]!,
+      distractorPosition: null,
+      backgroundPosition: null,
+    }
+  }
+  if (condition === 'neutral') {
+    if (rule === 'color' && !options.neutralFigure) throw new Error('Falta a figura neutra.')
+    return {
+      ...base,
+      sampleColor: rule === 'color' ? keys.colors[target]! : 'gray',
+      sampleFigure: rule === 'color' ? options.neutralFigure! : keys.figures[target]!,
+      sampleBackground: 'white',
+      distractorPosition: null,
+      backgroundPosition: null,
+    }
+  }
+  const { distractor, background } = options
+  if (distractor === undefined || background === undefined || new Set([target, distractor, background]).size !== 3) {
+    throw new Error('Estímulo incongruente mal definido.')
+  }
+  return {
+    ...base,
+    sampleColor: keys.colors[rule === 'color' ? target : distractor]!,
+    sampleFigure: keys.figures[rule === 'color' ? distractor : target]!,
+    sampleBackground: keys.colors[background]!,
+    distractorPosition: distractor,
+    backgroundPosition: background,
+  }
+}
+
+type Pair = [distractor: number, background: number]
+
+// The six ordered pairs of distractor and background for a target, in two cycles of
+// three. In each cycle every other key is once the distractor and once the background.
+function incongruentCycles(target: number): [Pair[], Pair[]] {
+  const [first, second, third] = POSITIONS.filter((position) => position !== target) as [number, number, number]
+  return [
+    [[first, second], [second, third], [third, first]],
+    [[second, first], [third, second], [first, third]],
+  ]
+}
+
+function randomPair(target: number, random: Random): Pair {
+  return incongruentCycles(target)[Math.floor(random() * 2)]![Math.floor(random() * 3)]!
+}
+
+// Two blocks of 36 trials for one rule. Each block has 12 congruent, 12 neutral and
+// 12 incongruent trials, with every target 3 times in each condition. Over the two
+// blocks every combination of target, distractor and background appears once.
 function scoredMatrix(rule: Rule, keys: Keys, random: Random): TrialDesign[][] {
-  const extraNeutral = shuffle(POSITIONS, random)
+  const nextNeutral = neutralSupply(keys, random)
+  const firstCycle = POSITIONS.map(() => (random() < 0.5 ? 0 : 1))
   return [0, 1].map((half) => {
     const designs: TrialDesign[] = []
     for (const target of POSITIONS) {
-      for (let rank = 0; rank < 3; rank++) {
-        designs.push(bivalent(rule, 'congruent', target, null, keys))
-        designs.push(bivalent(rule, 'incongruent', target, (target + rank + 1) % POSITIONS.length, keys))
+      const cycle = incongruentCycles(target)[half === 0 ? firstCycle[target]! : 1 - firstCycle[target]!]!
+      for (const [distractor, background] of cycle) {
+        designs.push(stimulus(rule, 'congruent', target, keys))
+        designs.push(stimulus(rule, 'neutral', target, keys, { neutralFigure: rule === 'color' ? nextNeutral() : undefined }))
+        designs.push(stimulus(rule, 'incongruent', target, keys, { distractor, background }))
       }
-    }
-    for (const target of [...POSITIONS, ...extraNeutral.slice(half * 2, half * 2 + 2)]) {
-      designs.push(bivalent(rule, 'neutral', target, null, keys))
     }
     return designs
   })
@@ -416,8 +511,10 @@ function simpleBlock(random: Random): Block {
     transition: null,
     sampleColor: null,
     sampleFigure: null,
+    sampleBackground: null,
     targetPosition,
     distractorPosition: null,
+    backgroundPosition: null,
   }))
   return makeBlock('simple', 'simple', null, 'none', designs)
 }
@@ -431,34 +528,43 @@ function baselineBlock(rule: Rule, keys: Keys, random: Random): Block {
     transition: null,
     sampleColor: rule === 'color' ? keys.colors[targetPosition]! : 'gray',
     sampleFigure: rule === 'color' ? 'patch' : keys.figures[targetPosition]!,
+    sampleBackground: 'white',
     targetPosition,
     distractorPosition: null,
+    backgroundPosition: null,
   }))
   return makeBlock(`baseline-${rule}`, 'baseline', rule, rule, designs)
 }
 
+// Eight trials with every key as the target twice: four incongruent, two congruent and
+// two neutral trials.
 function trainingBlock(id: string, rule: Rule, keys: Keys, random: Random): Block {
-  const offset = 1 + Math.floor(random() * (POSITIONS.length - 1))
-  const designs = POSITIONS.flatMap((target) => [
-    bivalent(rule, 'congruent', target, null, keys),
-    bivalent(rule, 'incongruent', target, (target + offset) % POSITIONS.length, keys),
-  ])
+  const nextNeutral = neutralSupply(keys, random)
+  const designs: TrialDesign[] = []
+  shuffle(POSITIONS, random).forEach((target, index) => {
+    const [distractor, background] = randomPair(target, random)
+    designs.push(stimulus(rule, 'incongruent', target, keys, { distractor, background }))
+    designs.push(index < 2
+      ? stimulus(rule, 'congruent', target, keys)
+      : stimulus(rule, 'neutral', target, keys, { neutralFigure: rule === 'color' ? nextNeutral() : undefined }))
+  })
   return makeBlock(id, 'training', rule, 'both', orderTrials(designs, random))
 }
 
 // Alternating runs of two trials per rule (AABBAABB...). The first trial of a run is a
 // switch, the second a repetition. In the scored block each rule has 12 congruent trials
-// (every target 3 times) and 12 incongruent trials (every ordered pair once), divided so
-// that both places of the run get 6 of each and every target 3 times.
+// (every target 3 times) and 12 incongruent trials (every target 3 times, with every
+// other key once as the distractor and once as the background), divided so that both
+// places of the run get 6 of each and every target 3 times.
 function switchingPools(rule: Rule, full: boolean, keys: Keys, random: Random): [TrialDesign[], TrialDesign[]] {
   const pools: [TrialDesign[], TrialDesign[]] = [[], []]
+  const incongruent = (target: number, [distractor, background]: Pair) =>
+    stimulus(rule, 'incongruent', target, keys, { distractor, background })
   if (!full) {
-    const targets = shuffle(POSITIONS, random)
-    targets.forEach((target, index) => {
-      const step = 1 + Math.floor(random() * (POSITIONS.length - 1))
+    shuffle(POSITIONS, random).forEach((target, index) => {
       pools[index % 2]!.push(index < 2
-        ? bivalent(rule, 'congruent', target, null, keys)
-        : bivalent(rule, 'incongruent', target, (target + step) % POSITIONS.length, keys))
+        ? stimulus(rule, 'congruent', target, keys)
+        : incongruent(target, randomPair(target, random)))
     })
     return pools
   }
@@ -466,12 +572,11 @@ function switchingPools(rule: Rule, full: boolean, keys: Keys, random: Random): 
   for (const target of POSITIONS) {
     const congruentFirst = twoCongruentFirst.has(target) ? 2 : 1
     for (let copy = 0; copy < 3; copy++) {
-      pools[copy < congruentFirst ? 0 : 1].push(bivalent(rule, 'congruent', target, null, keys))
+      pools[copy < congruentFirst ? 0 : 1].push(stimulus(rule, 'congruent', target, keys))
     }
-    shuffle([1, 2, 3], random).forEach((step, index) => {
-      pools[index < 3 - congruentFirst ? 0 : 1].push(
-        bivalent(rule, 'incongruent', target, (target + step) % POSITIONS.length, keys),
-      )
+    const cycle = incongruentCycles(target)[Math.floor(random() * 2)]!
+    shuffle(cycle, random).forEach((pair, index) => {
+      pools[index < 3 - congruentFirst ? 0 : 1].push(incongruent(target, pair))
     })
   }
   return pools
@@ -517,7 +622,16 @@ export function createSessionPlan(
   const allocationIndex = allocationNumber - 1
   const initialList: ParallelList = allocationIndex % 2 === 0 ? 'A' : 'B'
   const list = sessionKind === 'initial' ? initialList : initialList === 'A' ? 'B' : 'A'
-  const keys = KEY_ASSIGNMENTS[Math.floor(allocationIndex / 4) % KEY_ASSIGNMENTS.length]!
+  const arrangement = KEY_ASSIGNMENTS[Math.floor(allocationIndex / 4) % KEY_ASSIGNMENTS.length]!
+  // The retest takes the next set of figures, so no key figure is seen twice.
+  const initialSet = allocationIndex % FIGURE_SETS.length
+  const figureSet = sessionKind === 'initial' ? initialSet : (initialSet + 1) % FIGURE_SETS.length
+  const setFigures = FIGURE_SETS[figureSet]!
+  const keys: Keys = {
+    colors: arrangement.colors,
+    figures: arrangement.figures.map((place) => setFigures[place]!),
+    neutral: (Object.keys(FIGURES) as FigureId[]).filter((figure) => !setFigures.includes(figure)),
+  }
   const ruleOrder: Rule[] = allocationIndex % 4 < 2 ? ['color', 'figure'] : ['figure', 'color']
 
   const seed = hash(JSON.stringify([PROTOCOL_VERSION, code, allocationNumber, list]))
@@ -550,6 +664,7 @@ export function createSessionPlan(
     seed,
     colorByPosition: [...keys.colors],
     figureByPosition: [...keys.figures],
+    figureSet: figureSet + 1,
     ruleOrder,
     blocks: [
       simpleBlock(randomFor('simple')),
@@ -617,8 +732,11 @@ export function recordTrial(trial: Trial, input: TrialInput): TrialRecord {
   else if (latencyMs < TIMING.anticipationMs) outcome = 'anticipation'
   else if (responsePosition === trial.targetPosition) outcome = 'correct'
   else if (trial.distractorPosition !== null && responsePosition === trial.distractorPosition) {
-    // The key that matches the dimension to be ignored.
+    // The key that matches the other attribute of the figure.
     outcome = 'distractor-error'
+  } else if (trial.backgroundPosition !== null && responsePosition === trial.backgroundPosition) {
+    // The key that has the colour of the background.
+    outcome = 'background-error'
   } else outcome = 'other-error'
 
   const eligibleForAccuracy = outcome !== 'invalid' && outcome !== 'anticipation'
@@ -661,6 +779,7 @@ function summarize(
     eligibleCount,
     correctCount,
     distractorErrorCount: count('distractor-error'),
+    backgroundErrorCount: count('background-error'),
     otherErrorCount: count('other-error'),
     omissionCount: count('omission'),
     anticipationCount: count('anticipation'),

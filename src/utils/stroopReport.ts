@@ -39,6 +39,7 @@ export interface ReportCell {
   eligible: number
   correct: number
   distractorErrors: number
+  backgroundErrors: number
   otherErrors: number
   omissions: number
   excluded: number
@@ -75,7 +76,9 @@ export interface ReportErrorRow {
   label: string
   incongruent: number
   distractorErrors: number
+  backgroundErrors: number
   rate: number | null
+  backgroundRate: number | null
 }
 
 export interface ReportQuality {
@@ -84,6 +87,7 @@ export interface ReportQuality {
   correct: number
   accuracy: number | null
   distractorErrors: number
+  backgroundErrors: number
   otherErrors: number
   omissions: number
   excluded: number
@@ -258,7 +262,7 @@ function cellSpecs(): CellSpec[] {
 }
 
 function isError(trial: ResearchRecordedTrial): boolean {
-  return trial.outcome === 'distractor-error' || trial.outcome === 'other-error'
+  return trial.outcome === 'distractor-error' || trial.outcome === 'background-error' || trial.outcome === 'other-error'
 }
 
 function buildCell(spec: CellSpec, trials: ResearchRecordedTrial[]): ReportCell {
@@ -281,6 +285,7 @@ function buildCell(spec: CellSpec, trials: ResearchRecordedTrial[]): ReportCell 
     eligible,
     correct,
     distractorErrors: count('distractor-error'),
+    backgroundErrors: count('background-error'),
     otherErrors: count('other-error'),
     omissions: count('omission'),
     excluded: count('anticipation') + count('invalid'),
@@ -362,12 +367,15 @@ function buildContrast(spec: ContrastSpec, cells: Map<string, ReportCell>, seedT
 function errorRow(key: string, label: string, trials: ResearchRecordedTrial[]): ReportErrorRow {
   const incongruent = trials.filter((trial) => trial.condition === 'incongruent' && trial.eligibleForAccuracy)
   const distractorErrors = incongruent.filter((trial) => trial.outcome === 'distractor-error').length
+  const backgroundErrors = incongruent.filter((trial) => trial.outcome === 'background-error').length
   return {
     key,
     label,
     incongruent: incongruent.length,
     distractorErrors,
+    backgroundErrors,
     rate: incongruent.length ? (100 * distractorErrors) / incongruent.length : null,
+    backgroundRate: incongruent.length ? (100 * backgroundErrors) / incongruent.length : null,
   }
 }
 
@@ -377,6 +385,12 @@ function plural(count: number, singular: string, pluralForm: string): string {
 
 function describe(contrast: ReportContrast): string {
   return `${formatSigned(contrast.percent, '%')} (IC 95%: ${formatInterval(contrast)})`
+}
+
+// "2 pela outra dimensão da figura (8,3%)", plus the background errors where the sample had one.
+function describeErrors(row: ReportErrorRow): string {
+  const other = `${row.distractorErrors} pela outra dimensão da figura (${formatDecimal(row.rate)}%)`
+  return row.backgroundErrors > 0 ? `${other} e ${row.backgroundErrors} pela cor do fundo (${formatDecimal(row.backgroundRate)}%)` : other
 }
 
 function formatDuration(seconds: number): string {
@@ -427,7 +441,11 @@ function buildFacts(session: ResearchSession, quality: ReportQuality): ReportFac
     { label: 'Visita', value: session.sessionKind === 'initial' ? 'Sessão inicial' : 'Reteste' },
     { label: 'Início', value: startedText },
     { label: 'Duração', value: quality.durationSeconds === null ? 'Sessão não encerrada' : formatDuration(quality.durationSeconds) },
-    { label: 'Lista e ordem das regras', value: `${session.list}; ${session.ruleOrder.map((rule) => RULE_NAMES[rule]).join(', ')}` },
+    {
+      label: 'Lista, ordem das regras e figuras',
+      value: `${session.list}; ${session.ruleOrder.map((rule) => RULE_NAMES[rule]).join(', ')}` +
+        (session.figureSet ? `; conjunto ${session.figureSet}` : ''),
+    },
     { label: 'Modo', value: session.mode === 'demo' ? 'Demonstração' : 'Aplicação por toque' },
     { label: 'Situação', value: statusNames[session.status] },
     { label: 'Verificação das cores', value: colorCheck },
@@ -451,6 +469,7 @@ function buildQuality(session: ResearchSession): ReportQuality {
     correct,
     accuracy: eligible > 0 ? correct / eligible : null,
     distractorErrors: count('distractor-error'),
+    backgroundErrors: count('background-error'),
     otherErrors: count('other-error'),
     omissions: count('omission'),
     excluded: count('anticipation') + count('invalid'),
@@ -468,7 +487,8 @@ function qualityFacts(quality: ReportQuality): ReportFact[] {
   return [
     { label: 'Tentativas registradas', value: integer.format(quality.recorded) },
     { label: 'Acertos nas tentativas válidas', value: `${integer.format(quality.correct)} de ${integer.format(quality.eligible)}${accuracy}` },
-    { label: 'Erros pelo distrator', value: integer.format(quality.distractorErrors) },
+    { label: 'Erros pela outra dimensão', value: integer.format(quality.distractorErrors) },
+    { label: 'Erros pelo fundo', value: integer.format(quality.backgroundErrors) },
     { label: 'Outros erros', value: integer.format(quality.otherErrors) },
     { label: 'Omissões', value: integer.format(quality.omissions) },
     { label: 'Tentativas excluídas', value: integer.format(quality.excluded) },
@@ -553,7 +573,7 @@ function buildNarrative(
     ) {
       parts.push('A maior parte do efeito total veio da rapidez nas tentativas congruentes, em que a amostra é idêntica à caixa correta.')
     }
-    if (row) parts.push(`Erros pelo distrator: ${row.distractorErrors} em ${plural(row.incongruent, 'tentativa incongruente', 'tentativas incongruentes')}.`)
+    if (row) parts.push(`Erros em ${plural(row.incongruent, 'tentativa incongruente', 'tentativas incongruentes')}: ${describeErrors(row)}.`)
     narrative.push(parts.join(' '))
   }
 
@@ -569,13 +589,13 @@ function buildNarrative(
     if (total) {
       const bySwitch = errorOf('switching-switch')?.distractorErrors ?? 0
       const byRepeat = errorOf('switching-repeat')?.distractorErrors ?? 0
-      parts.push(`Erros pelo distrator: ${total.distractorErrors} em ${plural(total.incongruent, 'tentativa incongruente', 'tentativas incongruentes')} (${formatDecimal(total.rate)}%), ${bySwitch} em trocas e ${byRepeat} em repetições. Esse erro indica resposta pela regra que não estava em vigor.`)
+      parts.push(`Erros em ${plural(total.incongruent, 'tentativa incongruente', 'tentativas incongruentes')}: ${describeErrors(total)}. Dos erros pela outra dimensão, ${bySwitch} em trocas e ${byRepeat} em repetições. Esse erro indica resposta pela regra que não estava em vigor.`)
       const wrong = switching.flatMap((trial) => trial.outcome === 'distractor-error' && trial.latencyMs !== null ? [trial.latencyMs] : [])
       const right = switching.flatMap((trial) =>
         trial.condition === 'incongruent' && trial.outcome === 'correct' && trial.eligibleForLatency && trial.latencyMs !== null ? [trial.latencyMs] : [],
       )
       if (wrong.length >= 3 && right.length >= 3) {
-        parts.push(`A latência mediana desses erros foi de ${formatMs(medianOf(wrong))} ms, e a dos acertos em tentativas incongruentes, de ${formatMs(medianOf(right))} ms.`)
+        parts.push(`A latência mediana dos erros pela outra dimensão foi de ${formatMs(medianOf(wrong))} ms, e a dos acertos em tentativas incongruentes, de ${formatMs(medianOf(right))} ms.`)
       }
     }
     narrative.push(parts.join(' '))
@@ -586,15 +606,21 @@ function buildNarrative(
 const GUIDE: ReportFact[] = [
   { label: 'Latência', value: 'Tempo entre o aparecimento do estímulo e o toque. Entram apenas acertos válidos, entre 150 e 8.000 ms. Cada condição é resumida pela mediana.' },
   { label: 'Linhas de base', value: 'Alvo simples: velocidade do toque, sem escolha. Só cores e só figuras: escolha em uma única dimensão, sem conflito.' },
-  { label: 'Condições', value: 'Congruente: cor e figura da amostra pertencem à mesma caixa. Neutra: a dimensão ignorada não pertence a nenhuma caixa. Incongruente: a dimensão ignorada pertence a outra caixa, o distrator.' },
+  { label: 'Condições', value: 'Congruente: figura, cor da figura e cor do fundo pertencem à caixa correta. Neutra: o que deve ser ignorado não pertence a nenhuma caixa, e o fundo é branco. Incongruente: a outra dimensão da figura pertence a uma segunda caixa e a cor do fundo, a uma terceira.' },
   { label: 'Interferência', value: 'Incongruente frente a neutra. É o custo de conter a dimensão ignorada e o índice mais próximo do efeito Stroop.' },
   { label: 'Facilitação', value: 'Neutra frente a congruente. É o ganho quando as duas dimensões indicam a mesma caixa.' },
   { label: 'Efeito total de congruência', value: 'Incongruente frente a congruente. Soma interferência e facilitação, por isso tende a ser maior que a interferência.' },
-  { label: 'Erro pelo distrator', value: 'Toque na caixa indicada pela dimensão ignorada. Só as tentativas incongruentes mostram qual regra a pessoa aplicou.' },
+  { label: 'Erros em tentativas incongruentes', value: 'Pela outra dimensão: toque na caixa indicada pela dimensão da figura que devia ser ignorada, sinal de resposta pela outra regra. Pelo fundo: toque na caixa que tem a cor do fundo. Só as tentativas incongruentes mostram o que guiou a resposta.' },
   { label: 'Custo de troca e custo de mistura', value: 'Troca: primeira tentativa depois da mudança de regra frente à segunda. Mistura: repetições da alternância frente às tentativas congruentes e incongruentes dos blocos de uma regra.' },
   { label: 'Diferença em porcentagem', value: 'Diferença entre as medianas do logaritmo da latência, em porcentagem: quanto a primeira condição da comparação foi mais lenta (valor positivo) ou mais rápida (valor negativo) que a segunda.' },
   { label: 'Intervalo de 95%', value: `Reamostragem das tentativas corretas de cada condição (bootstrap percentil, ${integer.format(BOOTSTRAP_RESAMPLES)} reamostras). Descreve a precisão da estimativa nesta sessão. Se o intervalo inclui zero, a sessão não distingue a diferença de zero.` },
 ]
+
+// Protocol 2.0 (schema 3) had no background colour in the sample.
+const OLD_GUIDE: Record<string, string> = {
+  'Condições': 'Congruente: cor e figura da amostra pertencem à mesma caixa. Neutra: a dimensão ignorada não pertence a nenhuma caixa. Incongruente: a dimensão ignorada pertence a outra caixa.',
+  'Erros em tentativas incongruentes': 'Pela outra dimensão: toque na caixa indicada pela dimensão que devia ser ignorada, sinal de resposta pela outra regra. Só as tentativas incongruentes mostram o que guiou a resposta.',
+}
 
 const CAUTION = 'Os valores descrevem esta sessão. A tarefa está em fase piloto, sem normas e sem estudos de precisão e de validade. Os índices não têm interpretação clínica e não substituem a avaliação neuropsicológica.'
 
@@ -810,7 +836,7 @@ export function buildSessionReport(session: ResearchSession): SessionReport {
     cells: listed,
     contrasts,
     errors,
-    guide: GUIDE,
+    guide: session.schemaVersion >= 4 ? GUIDE : GUIDE.map((item) => OLD_GUIDE[item.label] ? { label: item.label, value: OLD_GUIDE[item.label]! } : item),
     caution: CAUTION,
     distribution: distributionScene(cells),
     sequence: sequenceScene(trials),

@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import { createSessionPlan, recordTrial, type Trial } from './stroopResearch'
 import {
   BOOTSTRAP_RESAMPLES,
   bootstrapInterval,
@@ -8,64 +7,8 @@ import {
   formatSigned,
 } from './stroopReport'
 import { createReportPdf } from './stroopReportPdf'
-import {
-  appendResearchEvent,
-  appendResearchTrial,
-  completeResearchSession,
-  createResearchSession,
-  type ResearchDevice,
-  type ResearchSession,
-} from './stroopResearchData'
-
-const device: ResearchDevice = {
-  deviceCode: 'TAB-01',
-  browser: 'Chrome',
-  browserMajor: 140,
-  viewportWidthCssPx: 1024,
-  viewportHeightCssPx: 768,
-  screenWidthCssPx: 1024,
-  screenHeightCssPx: 768,
-  devicePixelRatio: 2,
-  orientation: 'landscape',
-  maxTouchPoints: 5,
-}
-
-// Latency set by condition, with a small spread that depends only on the trial order.
-function latencyOf(trial: Trial): number {
-  const spread = ((trial.index * 37) % 11 - 5) * 6
-  if (trial.kind === 'simple') return 400 + spread
-  if (trial.kind === 'baseline') return (trial.rule === 'color' ? 600 : 900) + spread
-  const base = trial.rule === 'color' ? 700 : 1000
-  const condition = trial.condition === 'incongruent' ? 300 : trial.condition === 'neutral' ? 150 : 0
-  const switching = trial.kind === 'switching' ? (trial.transition === 'switch' ? 400 : 200) : 0
-  return base + condition + switching + spread
-}
-
-function isSwitchingSlip(trial: Trial): boolean {
-  return trial.kind === 'switching' && trial.condition === 'incongruent' && trial.index % 4 === 0
-}
-
-function runSession(limit = Number.POSITIVE_INFINITY, equipment = device): ResearchSession {
-  const plan = createSessionPlan('P-777', 3, 'initial')
-  const session = createResearchSession({ plan, version: 'teste', device: equipment })
-  let clock = 1000
-  let recorded = 0
-  for (const block of plan.blocks) {
-    appendResearchEvent(session, { type: 'block-started', blockId: block.id, atMs: clock })
-    for (const trial of block.trials) {
-      if (recorded >= limit) break
-      const responsePosition = isSwitchingSlip(trial) ? trial.distractorPosition : trial.targetPosition
-      const record = recordTrial(trial, { responsePosition, onsetMs: clock, responseMs: clock + latencyOf(trial) })
-      appendResearchTrial(session, record, { committedAtMs: clock + latencyOf(trial) + 5, frameDelayMs: 16, pointerType: 'touch' })
-      clock += latencyOf(trial) + 500
-      recorded += 1
-    }
-    appendResearchEvent(session, { type: 'block-ended', blockId: block.id, atMs: clock })
-    if (recorded >= limit) break
-  }
-  completeResearchSession(session, recorded >= limit ? 'interrupted' : 'completed')
-  return session
-}
+import type { ResearchSession } from './stroopResearchData'
+import { device, runSession } from './stroopSessionFixture'
 
 function median(values: number[]): number {
   const sorted = [...values].sort((first, second) => first - second)
@@ -88,13 +31,13 @@ describe('individual report', () => {
       'training-switching', 'switching-repeat', 'switching-switch',
     ])
     expect(cell('figure-incongruent')).toMatchObject({ eligible: 24, correct: 24, distractorErrors: 0 })
-    expect(cell('figure-neutral').eligible).toBe(12)
+    expect(cell('figure-neutral').eligible).toBe(24)
     expect(cell('figure-incongruent').medianMs).toBe(
       median(latencies((trial) => trial.kind === 'scored' && trial.rule === 'figure' && trial.condition === 'incongruent')),
     )
     expect(cell('simple').medianMs).toBe(median(latencies((trial) => trial.kind === 'simple')))
     expect(cell('switching-repeat').recorded + cell('switching-switch').recorded).toBe(47)
-    expect(report.quality).toMatchObject({ recorded: 236, omissions: 0, excluded: 0, pauses: 0 })
+    expect(report.quality).toMatchObject({ recorded: 260, omissions: 0, excluded: 0, pauses: 0, backgroundErrors: 0 })
   })
 
   it('reports each contrast as a percent change with a bootstrap interval', () => {
@@ -136,7 +79,7 @@ describe('individual report', () => {
     const total = report.errors.find((row) => row.key === 'switching')!
     expect(total.distractorErrors).toBe(slips.length)
     expect(total.rate).toBeCloseTo((100 * slips.length) / total.incongruent, 9)
-    expect(report.errors.find((row) => row.key === 'figure')).toMatchObject({ incongruent: 24, distractorErrors: 0 })
+    expect(report.errors.find((row) => row.key === 'figure')).toMatchObject({ incongruent: 24, distractorErrors: 0, backgroundErrors: 0 })
     expect(report.quality.distractorErrors).toBe(slips.length)
   })
 

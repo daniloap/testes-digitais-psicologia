@@ -76,23 +76,23 @@ const contrastGroups = computed(() => {
     </template>
 
     <template v-if="report.errors.length">
-      <h2>Erros pelo distrator em tentativas incongruentes</h2>
+      <h2>Erros em tentativas incongruentes</h2>
       <div class="scroll">
         <table>
           <thead>
             <tr>
               <th scope="col">Etapa</th>
               <th scope="col">Tentativas</th>
-              <th scope="col">Erros</th>
-              <th scope="col">Proporção</th>
+              <th scope="col">Pela outra dimensão</th>
+              <th scope="col">Pelo fundo</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="row in report.errors" :key="row.key" :data-errors="row.key">
               <th scope="row">{{ row.label }}</th>
               <td>{{ row.incongruent }}</td>
-              <td>{{ row.distractorErrors }}</td>
-              <td>{{ row.rate === null ? '' : formatDecimal(row.rate) + '%' }}</td>
+              <td>{{ row.distractorErrors }} ({{ formatDecimal(row.rate) }}%)</td>
+              <td>{{ row.backgroundErrors }} ({{ formatDecimal(row.backgroundRate) }}%)</td>
             </tr>
           </tbody>
         </table>
@@ -117,7 +117,8 @@ const contrastGroups = computed(() => {
               <th scope="col">Condição</th>
               <th scope="col">Válidas</th>
               <th scope="col">Acertos</th>
-              <th scope="col">Erros pelo distrator</th>
+              <th scope="col">Erros pela outra dimensão</th>
+              <th scope="col">Erros pelo fundo</th>
               <th scope="col">Outros erros</th>
               <th scope="col">Omissões</th>
               <th scope="col">Excluídas</th>
@@ -131,6 +132,7 @@ const contrastGroups = computed(() => {
               <td>{{ cell.eligible }}</td>
               <td>{{ cell.correct }}</td>
               <td>{{ cell.distractorErrors }}</td>
+              <td>{{ cell.backgroundErrors }}</td>
               <td>{{ cell.otherErrors }}</td>
               <td>{{ cell.omissions }}</td>
               <td>{{ cell.excluded }}</td>

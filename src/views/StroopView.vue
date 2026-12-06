@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, RouterLink } from 'vue-router'
 import ColorCheck from '@/components/tests/stroop/ColorCheck.vue'
+import SessionBank from '@/components/tests/stroop/SessionBank.vue'
 import StroopReport from '@/components/tests/stroop/StroopReport.vue'
 import StroopTest from '@/components/tests/stroop/StroopTest.vue'
 import { buildSessionReport, type SessionReport } from '@/utils/stroopReport'
@@ -23,6 +24,8 @@ import {
   type ResearchMode,
   type ResearchSession,
 } from '@/utils/stroopResearchData'
+import { browserStore, markSessions, storeSession } from '@/utils/stroopSessionStore'
+import { readUploadKey, uploadConfigured, uploadSession } from '@/utils/stroopUpload'
 import { useStroopResearch } from '@/utils/useStroopResearch'
 
 const {
@@ -53,6 +56,12 @@ const openError = ref('')
 const pdfStatus = ref('')
 const buildingPdf = ref(false)
 const smallScreen = ref(false)
+// Finished research sessions stay in the local database of this device.
+const bank = browserStore()
+const bankVersion = ref(0)
+const stored = ref(false)
+const bankNote = ref('')
+const recoveredNote = ref('')
 
 const pauses = {
   visibility: 'A página deixou de ficar visível.',
@@ -92,15 +101,25 @@ const instruction = computed(() => {
       : 'As quatro caixas têm figuras. Quando aparecer uma figura no centro, toque uma vez na caixa que tem a mesma figura.'
   }
   if (current.rule === 'color') {
-    return 'Cada caixa tem uma figura colorida. Toque uma vez na caixa que tem a mesma cor da figura do centro. O desenho não importa.'
+    return 'Cada caixa tem uma figura colorida. No centro, a figura pode aparecer sobre um fundo de outra cor. Toque uma vez na caixa que tem a mesma cor da figura do centro. O desenho e a cor do fundo não importam.'
   }
   if (current.rule === 'figure') {
-    return 'Cada caixa tem uma figura colorida. Toque uma vez na caixa que tem o mesmo desenho da figura do centro. A cor não importa.'
+    return 'Cada caixa tem uma figura colorida. No centro, a figura pode aparecer sobre um fundo colorido. Toque uma vez na caixa que tem o mesmo desenho da figura do centro. As cores não importam.'
   }
-  return 'A regra muda a cada duas figuras. O aviso acima do centro mostra a regra da vez. Em COR, toque na caixa da mesma cor. Em FIGURA, toque na caixa do mesmo desenho.'
+  return 'A regra muda a cada duas figuras. A faixa acima das caixas mostra a regra da vez. Em COR, toque na caixa da mesma cor da figura. Em FIGURA, toque na caixa do mesmo desenho. A cor do fundo nunca importa.'
+})
+// One line under the panel, to remind the rule during the step.
+const reminder = computed(() => {
+  const current = block.value
+  if (!current) return ''
+  if (current.kind === 'simple') return 'Toque no círculo.'
+  if (current.kind === 'baseline') return current.rule === 'color' ? 'Toque na caixa da mesma cor.' : 'Toque na caixa da mesma figura.'
+  if (current.rule === 'color') return 'Toque na cor da figura. O desenho e o fundo não importam.'
+  if (current.rule === 'figure') return 'Toque no desenho da figura. As cores não importam.'
+  return 'Siga a faixa: COR ou FIGURA. O fundo nunca importa.'
 })
 const givesFeedback = computed(() => block.value?.kind === 'training' || block.value?.kind === 'switching-training')
-const confirmations = computed(() => step.value === 'review' && !saved.value)
+const confirmations = computed(() => step.value === 'review' && !saved.value && !stored.value)
 const stepsTotal = computed(() => plan.value?.blocks.length ?? 0)
 const colorConfusions = computed(() =>
   (colorResult.value?.confusions ?? []).map((pair) =>
@@ -122,12 +141,48 @@ watch(step, async (value) => {
   panelHeading.value?.focus()
 })
 
+// A finished research session goes to the local database and, when the study key is on
+// this device, to the spreadsheet of the study.
+watch(step, async (value) => {
+  const current = session.value
+  if (value !== 'review' || !current || current.mode !== 'research' || !bank) return
+  try {
+    await storeSession(bank, current)
+    stored.value = true
+    clearBackup()
+    bankVersion.value += 1
+    bankNote.value = 'Sessão guardada neste aparelho.'
+    void navigator.storage?.persist?.()
+  } catch {
+    bankNote.value = 'Não foi possível guardar a sessão neste aparelho. Exporte os registros antes de sair desta tela.'
+    return
+  }
+  const key = readUploadKey()
+  if (!uploadConfigured() || !key) return
+  const result = await uploadSession(current, key)
+  if (result.ok) await markSessions(bank, [current.sessionId], { sent: true })
+  bankNote.value = `Sessão guardada neste aparelho. ${result.message}`
+  bankVersion.value += 1
+})
+
 // A research session left without export (closed tab, reload, crash) comes back from
 // the local copy so the examiner can export or discard it before the next visit.
-function loadRecovered() {
+async function loadRecovered() {
   const backup = readBackup()
   if (!backup || backup.exported || backup.session.mode !== 'research') return
-  recovered.value = closeUnloadedSession(backup.session, backup.savedAtUtc)
+  const closed = closeUnloadedSession(backup.session, backup.savedAtUtc)
+  if (bank) {
+    try {
+      await storeSession(bank, closed)
+      clearBackup()
+      bankVersion.value += 1
+      recoveredNote.value = `A sessão de ${closed.participantCode} foi interrompida pelo fechamento da página. Os registros foram recuperados e estão na lista abaixo.`
+      return
+    } catch {
+      // The local database refused the session: the export panel takes over.
+    }
+  }
+  recovered.value = closed
   recoveredSavedAt.value = new Intl.DateTimeFormat('pt-BR', {
     dateStyle: 'short',
     timeStyle: 'short',
@@ -205,6 +260,9 @@ function exportSession(format: 'json' | 'csv') {
     downloadStatus.value = `Exportação ${format.toUpperCase()} solicitada. Confira o arquivo na pasta de downloads.`
     saved.value = true
     markExported()
+    if (bank && stored.value) {
+      void markSessions(bank, [session.value.sessionId], { exported: true }).then(() => { bankVersion.value += 1 })
+    }
   } catch {
     downloadStatus.value = 'O navegador não iniciou o download. Tente novamente.'
   }
@@ -219,6 +277,8 @@ function newSession() {
   downloadStatus.value = ''
   pdfStatus.value = ''
   saved.value = false
+  stored.value = false
+  bankNote.value = ''
 }
 
 async function downloadPdf() {
@@ -256,14 +316,33 @@ async function openFile(event: Event) {
   }
 }
 
+function openStored(kept: ResearchSession) {
+  pdfStatus.value = ''
+  downloadStatus.value = ''
+  openedReport.value = buildSessionReport(kept)
+  opened.value = kept
+}
+
+function exportOpened(format: 'json' | 'csv') {
+  if (!opened.value) return
+  try {
+    downloadResearchSession(opened.value, format)
+    downloadStatus.value = `Exportação ${format.toUpperCase()} solicitada. Confira o arquivo na pasta de downloads.`
+    if (bank) void markSessions(bank, [opened.value.sessionId], { exported: true }).then(() => { bankVersion.value += 1 })
+  } catch {
+    downloadStatus.value = 'O navegador não iniciou o download. Tente novamente.'
+  }
+}
+
 function closeOpened() {
   opened.value = null
   openedReport.value = null
   pdfStatus.value = ''
+  downloadStatus.value = ''
 }
 
 function hasUnsavedRecords() {
-  return step.value !== 'setup' && !(step.value === 'review' && saved.value)
+  return step.value !== 'setup' && !(step.value === 'review' && (saved.value || stored.value))
 }
 
 // Reload, closed tab or browser back: the browser asks before leaving.
@@ -275,7 +354,7 @@ function warnBeforeUnload(event: BeforeUnloadEvent) {
 
 onMounted(() => {
   smallScreen.value = Math.min(window.innerWidth, window.innerHeight) < 600
-  loadRecovered()
+  void loadRecovered()
   window.addEventListener('beforeunload', warnBeforeUnload)
 })
 
@@ -312,7 +391,8 @@ onBeforeRouteLeave(() => {
       <p v-if="recoveryStatus" class="stage-note" role="status">{{ recoveryStatus }}</p>
     </section>
 
-    <section v-if="step === 'setup' && !opened" class="sheet setup" aria-labelledby="research-title">
+    <template v-if="step === 'setup' && !opened">
+    <section class="sheet setup" aria-labelledby="research-title">
       <div class="setup-intro">
         <p class="kicker">Protocolo de pesquisa</p>
         <h1 id="research-title" ref="panelHeading" tabindex="-1">Controle de interferência</h1>
@@ -320,7 +400,7 @@ onBeforeRouteLeave(() => {
 
         <dl class="session-facts">
           <div><dt>Sessão inicial</dt><dd>Cores, figuras, regra da cor, regra da figura e alternância</dd></div>
-          <div><dt>Reteste</dt><dd>Mesma estrutura, com lista alternada</dd></div>
+          <div><dt>Reteste</dt><dd>Mesma estrutura, com outra lista e outro conjunto de figuras</dd></div>
         </dl>
         <details>
           <summary>Preparação do equipamento</summary>
@@ -379,6 +459,12 @@ onBeforeRouteLeave(() => {
         <button type="submit" class="action primary setup-submit">Preparar sessão</button>
       </form>
     </section>
+
+    <section class="sheet bank-sheet" aria-label="Sessões guardadas neste aparelho">
+      <p v-if="recoveredNote" class="stage-note recovered-note" role="status">{{ recoveredNote }}</p>
+      <SessionBank :store="bank" :version="bankVersion" @open="openStored" />
+    </section>
+    </template>
 
     <template v-else-if="step !== 'review' && block && plan">
       <section v-if="confirmStop" class="sheet message-panel" aria-labelledby="stop-title">
@@ -462,7 +548,7 @@ onBeforeRouteLeave(() => {
         </div>
         <StroopTest :block="block" :colors="plan.colorByPosition" :figures="plan.figureByPosition" :trial="activeTrial" :rule="cueRule" :feedback="feedback" @response="respond" @miss="miss" />
         <div class="task-footer">
-          <p>{{ instruction }}</p>
+          <p>{{ reminder }}</p>
           <button type="button" class="action ghost" @click="pause('interrupted')">Pausar</button>
         </div>
       </section>
@@ -487,6 +573,7 @@ onBeforeRouteLeave(() => {
       <p v-if="downloadStatus" class="stage-note" role="status">{{ downloadStatus }}</p>
       <p v-if="pdfStatus" class="stage-note" role="status">{{ pdfStatus }}</p>
       <p v-if="session.mode === 'demo'" class="stage-note">Sessões de demonstração ficam nesta página apenas até a exportação.</p>
+      <p v-else-if="bankNote" class="stage-note" role="status">{{ bankNote }} Transfira os arquivos exportados para o ambiente de pesquisa autorizado.</p>
       <p v-else-if="backupFailed" class="stage-note">Este navegador bloqueou a cópia de segurança local. Exporte os registros antes de fechar a página e transfira os arquivos para o ambiente de pesquisa autorizado.</p>
       <p v-else class="stage-note">Uma cópia de segurança destes registros fica neste navegador até a próxima sessão. Transfira os arquivos exportados para o ambiente de pesquisa autorizado.</p>
     </section>
@@ -498,8 +585,11 @@ onBeforeRouteLeave(() => {
       <StroopReport :report="report" />
       <div class="actions export-actions">
         <button type="button" class="action primary" :disabled="buildingPdf" @click="downloadPdf">{{ buildingPdf ? 'Gerando o PDF' : 'Baixar relatório (PDF)' }}</button>
+        <button type="button" class="action secondary" @click="exportOpened('json')">Exportar JSON</button>
+        <button type="button" class="action secondary" @click="exportOpened('csv')">Exportar CSV</button>
         <button type="button" class="action ghost" @click="closeOpened">Fechar</button>
       </div>
+      <p v-if="downloadStatus" class="stage-note" role="status">{{ downloadStatus }}</p>
       <p v-if="pdfStatus" class="stage-note" role="status">{{ pdfStatus }}</p>
     </section>
   </main>
@@ -654,7 +744,9 @@ details p { margin: 8px 0; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 24px; }
 .stage-note { color: var(--muted); font-size: .88rem; line-height: 1.5; margin-top: 15px; }
 
-.task-panel { width: min(100%, 680px); margin: 0 auto; }
+/* The panel also follows the height of the screen, so a tablet lying down shows the
+   whole step without scrolling. */
+.task-panel { width: min(100%, 680px, max(300px, calc(100dvh - 196px))); margin: 0 auto; }
 .task-top, .task-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .task-top { margin-bottom: 12px; }
 .task-top h1 { font-size: clamp(1.6rem, 4vw, 2.15rem); margin: 0; }
@@ -675,6 +767,8 @@ details p { margin: 8px 0; }
 .review { max-width: 800px; }
 .review > p:not(.kicker) { margin-bottom: 12px; }
 .export-actions { margin-top: 30px; }
+.bank-sheet { margin-top: 18px; padding-block: clamp(20px, 3.4vw, 36px); }
+.recovered-note { margin: 0 0 14px; }
 .screen-note { margin: 0 0 14px; }
 .reopen { margin-top: 26px; padding-top: 20px; border-top: 1px solid var(--stroke); }
 .reopen h2 { font-size: 1rem; margin-bottom: 6px; }

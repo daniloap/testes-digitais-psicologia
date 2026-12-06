@@ -2,7 +2,9 @@ import type {
   ColorCheckResponse, ColorCheckResult, ColorId, KeyFigure, Rule, SessionPlan, TrialRecord,
 } from './stroopResearch'
 
-export const RESEARCH_SCHEMA_VERSION = 3
+export const RESEARCH_SCHEMA_VERSION = 4
+// Files of protocol 2.0 (schema 3) can still be opened: they have no background colour.
+const READABLE_SCHEMAS = [3, RESEARCH_SCHEMA_VERSION]
 
 export type ResearchMode = 'research' | 'demo'
 
@@ -73,6 +75,7 @@ export interface ResearchSession {
   seed: number
   colorByPosition: ColorId[]
   figureByPosition: KeyFigure[]
+  figureSet: number | null
   ruleOrder: Rule[]
   version: string
   device: ResearchDevice | null
@@ -89,7 +92,7 @@ export interface CreateResearchSessionInput {
   plan: Pick<
     SessionPlan,
     'participantCode' | 'allocationNumber' | 'sessionKind' | 'list' | 'seed' |
-    'colorByPosition' | 'figureByPosition' | 'ruleOrder'
+    'colorByPosition' | 'figureByPosition' | 'figureSet' | 'ruleOrder'
   >
   version: string
   mode?: ResearchMode
@@ -162,6 +165,7 @@ export function createResearchSession(input: CreateResearchSessionInput): Resear
     seed: plan.seed,
     colorByPosition: [...plan.colorByPosition],
     figureByPosition: [...plan.figureByPosition],
+    figureSet: plan.figureSet,
     ruleOrder: [...plan.ruleOrder],
     version,
     device: device ? { ...device } : null,
@@ -289,7 +293,7 @@ export function researchJson(session: ResearchSession): string {
   return JSON.stringify(session, null, 2)
 }
 
-type CsvCell = string | number | boolean | null | undefined
+export type CsvCell = string | number | boolean | null | undefined
 
 function csvCell(value: CsvCell): string {
   if (typeof value === 'number') return Number.isFinite(value) ? String(value) : ''
@@ -315,6 +319,7 @@ function sessionFields(session: ResearchSession) {
     rule_order: session.ruleOrder?.join('|'),
     color_by_position: session.colorByPosition?.join('|'),
     figure_by_position: session.figureByPosition?.join('|'),
+    figure_set: session.figureSet,
     started_at_utc: session.startedAtUtc,
     ended_at_utc: session.endedAtUtc,
     time_origin_utc_ms: session.timeOriginUtcMs,
@@ -339,8 +344,8 @@ function sessionFields(session: ResearchSession) {
 
 const recordFields = [
   'row_type', 'sequence', 'trial_id', 'block_id', 'trial_index', 'trial_kind', 'rule',
-  'condition', 'transition', 'sample_color', 'sample_figure', 'target_position',
-  'distractor_position', 'response_position', 'correct', 'outcome', 'omission',
+  'condition', 'transition', 'sample_color', 'sample_figure', 'sample_background', 'target_position',
+  'distractor_position', 'background_position', 'response_position', 'correct', 'outcome', 'omission',
   'eligible_for_accuracy', 'eligible_for_latency', 'technical_flags',
   'onset_ms', 'response_ms', 'latency_ms', 'frame_delay_ms', 'committed_at_ms', 'pointer_type',
   'event_type', 'event_at_ms', 'event_reason', 'event_count',
@@ -362,8 +367,10 @@ function csvTrial(record: ResearchRecordedTrial): CsvRecord {
     transition: record.transition,
     sample_color: record.sampleColor,
     sample_figure: record.sampleFigure,
+    sample_background: record.sampleBackground,
     target_position: record.targetPosition,
     distractor_position: record.distractorPosition,
+    background_position: record.backgroundPosition,
     response_position: record.responsePosition,
     correct: record.correct,
     outcome: record.outcome,
@@ -393,16 +400,26 @@ function csvEvent(event: ResearchEvent): CsvRecord {
   }
 }
 
-export function researchCsv(session: ResearchSession): string {
+export function csvLine(values: readonly CsvCell[]): string {
+  return values.map(csvCell).join(',')
+}
+
+// Header and rows of the long table: the session columns repeated on every row, then
+// one row for each trial or event, in the order of the session.
+export function researchRows(session: ResearchSession): { header: string[]; rows: CsvCell[][] } {
   const fields = sessionFields(session)
+  const metadata = Object.values(fields)
   const records = [...session.recordedTrials.map(csvTrial), ...session.events.map(csvEvent)]
     .sort((left, right) => left.sequence - right.sequence)
-  const header = [...Object.keys(fields), ...recordFields].join(',')
-  const metadata = Object.values(fields).map(csvCell)
-  const lines = records.map((record) =>
-    [...metadata, ...recordFields.map((field) => csvCell(record[field]))].join(','),
-  )
-  return '\uFEFF' + [header, ...lines].join('\r\n') + '\r\n'
+  return {
+    header: [...Object.keys(fields), ...recordFields],
+    rows: records.map((record) => [...metadata, ...recordFields.map((field) => record[field])]),
+  }
+}
+
+export function researchCsv(session: ResearchSession): string {
+  const { header, rows } = researchRows(session)
+  return '\uFEFF' + [header.join(','), ...rows.map(csvLine)].join('\r\n') + '\r\n'
 }
 
 export function downloadBlob(blob: Blob, filename: string): void {
@@ -427,11 +444,21 @@ export function downloadResearchSession(session: ResearchSession, format: 'csv' 
 
 const NOT_A_SESSION = 'O arquivo não contém uma sessão exportada por esta tarefa.'
 
-function checkSchema(version: unknown): void {
-  if (version !== RESEARCH_SCHEMA_VERSION) {
+function checkSchema(version: unknown): number {
+  if (typeof version !== 'number' || !READABLE_SCHEMAS.includes(version)) {
     throw new Error(
-      `O arquivo usa outra versão dos registros (esquema ${String(version ?? 'desconhecido')}). Esta página lê o esquema ${RESEARCH_SCHEMA_VERSION}.`,
+      `O arquivo usa outra versão dos registros (esquema ${String(version ?? 'desconhecido')}). Esta página lê os esquemas ${READABLE_SCHEMAS.join(' e ')}.`,
     )
+  }
+  return version
+}
+
+// Protocol 2.0 had a white background in every sample.
+function whiteBackground(trial: ResearchRecordedTrial): ResearchRecordedTrial {
+  return {
+    ...trial,
+    sampleBackground: trial.sampleBackground ?? (trial.kind === 'simple' ? null : 'white'),
+    backgroundPosition: trial.backgroundPosition ?? null,
   }
 }
 
@@ -452,8 +479,12 @@ export function parseResearchJson(text: string): ResearchSession {
   ) {
     throw new Error(NOT_A_SESSION)
   }
-  checkSchema(data.schemaVersion)
-  return data as ResearchSession
+  if (checkSchema(data.schemaVersion) === RESEARCH_SCHEMA_VERSION) return data as ResearchSession
+  return {
+    ...(data as ResearchSession),
+    figureSet: data.figureSet ?? null,
+    recordedTrials: data.recordedTrials.map(whiteBackground),
+  }
 }
 
 function csvRows(text: string): string[][] {
@@ -519,9 +550,9 @@ export function parseResearchCsv(text: string): ResearchSession {
   const listOf = <T extends string = string>(row: string[], name: string): T[] =>
     read(row, name) === '' ? [] : (read(row, name).split('|') as T[])
 
-  checkSchema(numberOf(first, 'schema_version'))
+  const schemaVersion = checkSchema(numberOf(first, 'schema_version'))
   const session: ResearchSession = {
-    schemaVersion: RESEARCH_SCHEMA_VERSION,
+    schemaVersion,
     mode: textOf<ResearchMode>(first, 'mode') ?? 'research',
     sessionId: read(first, 'session_id'),
     participantCode: read(first, 'participant_code'),
@@ -531,6 +562,7 @@ export function parseResearchCsv(text: string): ResearchSession {
     seed: numberOf(first, 'seed') ?? 0,
     colorByPosition: listOf<ColorId>(first, 'color_by_position'),
     figureByPosition: listOf<KeyFigure>(first, 'figure_by_position'),
+    figureSet: numberOf(first, 'figure_set'),
     ruleOrder: listOf<Rule>(first, 'rule_order'),
     version: read(first, 'version'),
     device: numberOf(first, 'viewport_width_css_px') === null
@@ -577,8 +609,10 @@ export function parseResearchCsv(text: string): ResearchSession {
         transition: textOf<NonNullable<ResearchRecordedTrial['transition']>>(row, 'transition'),
         sampleColor: textOf<NonNullable<ResearchRecordedTrial['sampleColor']>>(row, 'sample_color'),
         sampleFigure: textOf<NonNullable<ResearchRecordedTrial['sampleFigure']>>(row, 'sample_figure'),
+        sampleBackground: textOf<NonNullable<ResearchRecordedTrial['sampleBackground']>>(row, 'sample_background'),
         targetPosition: numberOf(row, 'target_position') ?? 0,
         distractorPosition: numberOf(row, 'distractor_position'),
+        backgroundPosition: numberOf(row, 'background_position'),
         responsePosition: numberOf(row, 'response_position'),
         onsetMs: numberOf(row, 'onset_ms'),
         responseMs: numberOf(row, 'response_ms'),
@@ -606,6 +640,7 @@ export function parseResearchCsv(text: string): ResearchSession {
     }
   }
   if (session.sessionId === '' || session.participantCode === '') throw new Error(NOT_A_SESSION)
+  if (schemaVersion !== RESEARCH_SCHEMA_VERSION) session.recordedTrials = session.recordedTrials.map(whiteBackground)
   return session
 }
 

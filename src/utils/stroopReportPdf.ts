@@ -258,19 +258,20 @@ export async function createReportPdf(report: SessionReport, generatedAt = new D
   )
 
   if (report.errors.length > 0) {
-    heading('Erros pelo distrator em tentativas incongruentes', 24)
+    heading('Erros em tentativas incongruentes', 24)
+    const share = (count: number, rate: number | null) => rate === null ? '' : `${count} (${formatDecimal(rate)}%)`
     table(
       [
-        { title: 'Etapa', width: 88 },
-        { title: 'Incongruentes', width: 30, align: 'right' },
-        { title: 'Erros pelo distrator', width: 30, align: 'right' },
-        { title: 'Proporção', width: 30, align: 'right' },
+        { title: 'Etapa', width: 70 },
+        { title: 'Tentativas incongruentes', width: 28, align: 'right' },
+        { title: 'Erros pela outra dimensão', width: 40, align: 'right' },
+        { title: 'Erros pelo fundo', width: 40, align: 'right' },
       ],
       report.errors.map((row) => [
         row.label,
         String(row.incongruent),
-        String(row.distractorErrors),
-        row.rate === null ? '' : `${formatDecimal(row.rate)}%`,
+        share(row.distractorErrors, row.rate),
+        share(row.backgroundErrors, row.backgroundRate),
       ]),
     )
   }
@@ -287,11 +288,11 @@ export async function createReportPdf(report: SessionReport, generatedAt = new D
   heading('Resumo por condição', 30)
   table(
     [
-      { title: 'Condição', width: 44 },
+      { title: 'Condição', width: 46 },
       { title: 'Válidas', width: 12, align: 'right' },
-      { title: 'Acertos', width: 13, align: 'right' },
-      { title: '% de acertos', width: 13, align: 'right' },
-      { title: 'Erros pelo distrator', width: 16, align: 'right' },
+      { title: 'Acertos', width: 12, align: 'right' },
+      { title: 'Erros: outra dimensão', width: 16, align: 'right' },
+      { title: 'Erros: fundo', width: 12, align: 'right' },
       { title: 'Outros erros', width: 12, align: 'right' },
       { title: 'Omissões', width: 15, align: 'right' },
       { title: 'Excluídas', width: 15, align: 'right' },
@@ -302,8 +303,8 @@ export async function createReportPdf(report: SessionReport, generatedAt = new D
       cell.label,
       String(cell.eligible),
       String(cell.correct),
-      cell.accuracy === null ? '' : formatDecimal(100 * cell.accuracy),
       String(cell.distractorErrors),
+      String(cell.backgroundErrors),
       String(cell.otherErrors),
       String(cell.omissions),
       String(cell.excluded),

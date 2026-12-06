@@ -44,6 +44,11 @@ const sampleRows = computed(() => {
   const figure = props.trial?.sampleFigure
   return !figure || figure === 'patch' ? null : FIGURES[figure]
 })
+// Colour behind the sample: one of the key colours, or none (white).
+const background = computed(() => {
+  const color = props.trial?.sampleBackground
+  return color && color !== 'white' ? PALETTE[color].hex : null
+})
 
 function pointer(position: number, event: PointerEvent) {
   if (event.button !== 0) return
@@ -63,7 +68,17 @@ function keyboardClick(position: number, event: MouseEvent) {
 </script>
 
 <template>
-  <div class="experiment" :data-rule="rule ?? ''" :data-keys="block.keys" @pointerdown="outside">
+  <div class="experiment" :class="{ cued: rule }" :data-rule="rule ?? ''" :data-keys="block.keys" @pointerdown="outside">
+    <p v-if="rule" class="rule-cue" :class="rule">
+      <span v-if="rule === 'color'" class="cue-dots" aria-hidden="true">
+        <i v-for="color in colors" :key="color" :style="{ backgroundColor: PALETTE[color].hex }"></i>
+      </span>
+      <svg v-else class="cue-pixels" viewBox="0 0 30 20" aria-hidden="true">
+        <rect x="0" y="10.5" width="9" height="9" /><rect x="10.5" y="10.5" width="9" height="9" />
+        <rect x="10.5" y="0" width="9" height="9" /><rect x="21" y="0" width="9" height="9" />
+      </svg>
+      <span>{{ rule === 'color' ? 'COR' : 'FIGURA' }}</span>
+    </p>
     <template v-if="block.keys !== 'none'">
       <button
         v-for="key in keys"
@@ -103,21 +118,23 @@ function keyboardClick(position: number, event: MouseEvent) {
     </template>
 
     <div class="middle">
-      <p v-if="rule" class="rule-cue" :class="rule">
-        <span v-if="rule === 'color'" class="cue-dots" aria-hidden="true">
-          <i v-for="color in colors" :key="color" :style="{ backgroundColor: PALETTE[color].hex }"></i>
-        </span>
-        <svg v-else class="cue-pixels" viewBox="0 0 30 20" aria-hidden="true">
-          <rect x="0" y="10.5" width="9" height="9" /><rect x="10.5" y="10.5" width="9" height="9" />
-          <rect x="10.5" y="0" width="9" height="9" /><rect x="21" y="0" width="9" height="9" />
-        </svg>
-        <span>{{ rule === 'color' ? 'COR' : 'FIGURA' }}</span>
-      </p>
-      <div class="sample" :data-color="trial?.sampleColor ?? ''" :data-figure="trial?.sampleFigure ?? ''">
+      <div
+        class="sample"
+        :data-color="trial?.sampleColor ?? ''"
+        :data-figure="trial?.sampleFigure ?? ''"
+        :data-background="trial?.sampleBackground ?? ''"
+        :style="background && feedback === null ? { backgroundColor: background } : undefined"
+      >
         <span v-if="feedback !== null" class="trial-feedback" :class="{ missed: !feedback }" role="status">
           {{ feedback ? 'Acertou' : 'Tente de novo' }}
         </span>
-        <PixelFigure v-else-if="sampleRows && sampleColor" class="drawing" :rows="sampleRows" :color="sampleColor" />
+        <PixelFigure
+          v-else-if="sampleRows && sampleColor"
+          class="drawing"
+          :rows="sampleRows"
+          :color="sampleColor"
+          :outline="background !== null"
+        />
         <span v-else-if="sampleColor" class="patch" :style="{ backgroundColor: sampleColor }" aria-hidden="true"></span>
         <span v-else class="fixation" aria-hidden="true">+</span>
       </div>
@@ -132,8 +149,9 @@ function keyboardClick(position: number, event: MouseEvent) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) clamp(92px, 25%, 170px) minmax(0, 1fr);
   grid-template-rows: repeat(2, auto);
+  --first-row: 1;
   gap: clamp(12px, 3vw, 26px);
-  width: min(100%, 680px);
+  width: 100%;
   padding: clamp(12px, 3.2vw, 26px);
   border: 1px solid #cfd7dc;
   border-radius: 24px;
@@ -164,9 +182,14 @@ function keyboardClick(position: number, event: MouseEvent) {
   outline-offset: 3px;
 }
 
+.experiment.cued {
+  grid-template-rows: auto repeat(2, auto);
+  --first-row: 2;
+}
+
 .drawing {
-  width: 74%;
-  height: 74%;
+  width: 86%;
+  height: 86%;
   pointer-events: none;
 }
 
@@ -177,65 +200,67 @@ function keyboardClick(position: number, event: MouseEvent) {
   pointer-events: none;
 }
 
-.position-0 { grid-area: 1 / 1; }
-.position-1 { grid-area: 1 / 3; }
-.position-2 { grid-area: 2 / 1; }
-.position-3 { grid-area: 2 / 3; }
+.position-0 { grid-area: var(--first-row) / 1; }
+.position-1 { grid-area: var(--first-row) / 3; }
+.position-2 { grid-area: calc(var(--first-row) + 1) / 1; }
+.position-3 { grid-area: calc(var(--first-row) + 1) / 3; }
 
 .middle {
-  grid-area: 1 / 2 / 3 / 3;
+  grid-area: var(--first-row) / 2 / calc(var(--first-row) + 2) / 3;
   display: grid;
-  grid-template-rows: 1fr auto 1fr;
   justify-items: center;
   align-items: center;
   min-width: 0;
   pointer-events: none;
 }
 
-/* The rule of the trial: a round label for colour, a square one for figure. */
+/* The rule in force, across the whole panel: a light round band for colour, a dark
+   square band for figure, so a change of rule is seen without looking for it. */
 .rule-cue {
-  grid-row: 1;
-  align-self: start;
-  display: grid;
-  justify-items: center;
-  gap: 5px;
-  padding: 7px 12px 6px;
-  border: 2px solid #56616a;
+  grid-area: 1 / 1 / 2 / 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(10px, 2.4vw, 16px);
+  margin: 0;
+  padding: clamp(9px, 2.2vw, 14px) 16px;
+  border: 3px solid #203844;
   border-radius: 999px;
   background: #fafafa;
   color: #203844;
-  font-size: clamp(.84rem, 2.5vw, 1.2rem);
+  font-size: clamp(1.25rem, 4.6vw, 1.9rem);
   font-weight: 800;
-  letter-spacing: .06em;
+  letter-spacing: .08em;
   line-height: 1;
   white-space: nowrap;
-  align-content: start;
+  pointer-events: none;
 }
 
 .rule-cue.figure {
-  border-radius: 7px;
+  border-radius: 10px;
+  background: #203844;
+  color: #fafafa;
 }
 
 .cue-dots {
   display: flex;
-  gap: 4px;
+  gap: 5px;
 }
 
 .cue-dots i {
-  width: clamp(9px, 2vw, 13px);
-  height: clamp(9px, 2vw, 13px);
+  width: clamp(14px, 3.4vw, 20px);
+  height: clamp(14px, 3.4vw, 20px);
   border-radius: 50%;
 }
 
 .cue-pixels {
   display: block;
-  width: clamp(26px, 6vw, 38px);
-  height: clamp(17px, 4vw, 25px);
-  fill: #56616a;
+  width: clamp(34px, 8vw, 48px);
+  height: clamp(23px, 5.4vw, 32px);
+  fill: currentColor;
 }
 
 .sample {
-  grid-row: 2;
   width: 100%;
   aspect-ratio: 1;
   display: grid;
