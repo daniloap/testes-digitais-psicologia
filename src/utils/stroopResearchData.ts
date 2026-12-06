@@ -1,6 +1,8 @@
-import type { Category, Scenario, SessionPlan, TrialRecord } from './stroopResearch'
+import type {
+  Category, ColorCheckResponse, ColorCheckResult, Scenario, SessionPlan, TrialRecord,
+} from './stroopResearch'
 
-export const RESEARCH_SCHEMA_VERSION = 1
+export const RESEARCH_SCHEMA_VERSION = 2
 
 export type ResearchMode = 'research' | 'demo'
 
@@ -51,6 +53,15 @@ export interface ResearchEvent {
   count: number | null
 }
 
+export interface ResearchColorCheck {
+  attempts: number
+  total: number
+  correct: number
+  passed: boolean
+  overridden: boolean
+  confusions: string[]
+}
+
 export interface ResearchSession {
   schemaVersion: number
   mode: ResearchMode
@@ -64,6 +75,7 @@ export interface ResearchSession {
   scenarioOrder: Scenario[]
   version: string
   device: ResearchDevice | null
+  colorCheck: ResearchColorCheck | null
   status: ResearchSessionStatus
   startedAtUtc: string
   endedAtUtc: string | null
@@ -151,6 +163,7 @@ export function createResearchSession(input: CreateResearchSessionInput): Resear
     scenarioOrder: [...plan.scenarioOrder],
     version,
     device: device ? { ...device } : null,
+    colorCheck: null,
     status: 'in-progress',
     startedAtUtc: new Date().toISOString(),
     endedAtUtc: null,
@@ -196,6 +209,69 @@ export function appendResearchEvent(session: ResearchSession, input: ResearchEve
     reason: input.reason ?? null,
     count: input.count ?? null,
   })
+}
+
+// Stores one attempt of the colour check: every choice as an event, the attempt total as
+// a closing event, and the latest attempt as session metadata for exclusion criteria.
+export function recordColorCheck(
+  session: ResearchSession,
+  responses: readonly ColorCheckResponse[],
+  result: ColorCheckResult,
+): void {
+  if (session.status !== 'in-progress') return
+  for (const { sample, chosen, atMs } of responses) {
+    appendResearchEvent(session, {
+      type: 'color-check-response',
+      atMs,
+      reason: `${sample}>${chosen}`,
+      count: sample === chosen ? 1 : 0,
+    })
+  }
+  appendResearchEvent(session, {
+    type: 'color-check-completed',
+    reason: result.passed ? 'passed' : 'failed',
+    count: result.correct,
+  })
+  session.colorCheck = {
+    attempts: (session.colorCheck?.attempts ?? 0) + 1,
+    total: result.total,
+    correct: result.correct,
+    passed: result.passed,
+    overridden: false,
+    confusions: [...result.confusions],
+  }
+}
+
+// The examiner chose to go on after a failed colour check.
+export function overrideColorCheck(session: ResearchSession): void {
+  if (session.status !== 'in-progress' || !session.colorCheck || session.colorCheck.passed) return
+  session.colorCheck.overridden = true
+  appendResearchEvent(session, { type: 'color-check-overridden' })
+}
+
+// A session restored from the local backup after the page was closed. Its clock is gone,
+// so the closing event reuses the last recorded time instead of reading a new clock.
+export function closeUnloadedSession(session: ResearchSession, endedAtUtc: string): ResearchSession {
+  if (session.status !== 'in-progress') return session
+  const lastAtMs = Math.max(
+    0,
+    ...session.events.map((event) => event.atMs),
+    ...session.recordedTrials.map((trial) => trial.committedAtMs),
+  )
+  return {
+    ...session,
+    status: 'interrupted',
+    endedAtUtc,
+    events: [...session.events, {
+      sequence: nextSequence(session),
+      type: 'session-ended',
+      atMs: lastAtMs,
+      trialId: null,
+      blockId: null,
+      reason: 'page-unloaded',
+      count: null,
+    }],
+  }
 }
 
 export function completeResearchSession(
@@ -249,6 +325,12 @@ function sessionFields(session: ResearchSession) {
     device_pixel_ratio: session.device?.devicePixelRatio,
     orientation: session.device?.orientation,
     max_touch_points: session.device?.maxTouchPoints,
+    color_check_passed: session.colorCheck?.passed,
+    color_check_correct: session.colorCheck?.correct,
+    color_check_total: session.colorCheck?.total,
+    color_check_attempts: session.colorCheck?.attempts,
+    color_check_overridden: session.colorCheck?.overridden,
+    color_check_confusions: session.colorCheck?.confusions.join('|'),
   }
 }
 

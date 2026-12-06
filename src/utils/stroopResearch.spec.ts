@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import {
   CATEGORIES,
+  COLOR_CHECK_REPETITIONS,
   PALETTE,
   TIMING,
+  createColorCheck,
   createSessionPlan,
   recordTrial,
+  scoreColorCheck,
   summarizeSession,
 } from './stroopResearch'
-import type { Trial, TrialInput } from './stroopResearch'
+import type { ColorId, Trial, TrialInput } from './stroopResearch'
 
 function scoredTrials(trials: Trial[], scenario: Trial['scenario']): Trial[] {
   return trials.filter((trial) => trial.kind === 'scored' && trial.scenario === scenario)
@@ -229,5 +232,62 @@ describe('Stroop research scoring', () => {
     })
     expect(summarizeSession(complete.slice(1)).primary.deltaLogRt).toBeNull()
     expect(summarizeSession([]).primary.percentChange).toBeNull()
+  })
+})
+
+describe('Stroop research colour check', () => {
+  const colors = Object.keys(PALETTE) as ColorId[]
+
+  // CIELAB lightness (D65) of an sRGB colour.
+  function lightness(hex: string): number {
+    const [red, green, blue] = [1, 3, 5].map((start) => {
+      const channel = parseInt(hex.slice(start, start + 2), 16) / 255
+      return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+    })
+    const luminance = 0.2126729 * red! + 0.7151522 * green! + 0.072175 * blue!
+    return luminance > 216 / 24389 ? 116 * Math.cbrt(luminance) - 16 : (24389 / 27) * luminance
+  }
+
+  it('keeps the palette at equal lightness, so hue is the only cue', () => {
+    for (const { hex } of Object.values(PALETTE)) {
+      expect(Math.abs(lightness(hex) - 57)).toBeLessThan(0.5)
+    }
+  })
+
+  it('samples every colour equally, offers all colours and never repeats a sample in a row', () => {
+    for (let seed = 1; seed <= 200; seed++) {
+      const items = createColorCheck(seed)
+      expect(items).toHaveLength(colors.length * COLOR_CHECK_REPETITIONS)
+      expect(Object.values(countBy(items, (item) => item.sample))).toEqual(
+        Array(colors.length).fill(COLOR_CHECK_REPETITIONS),
+      )
+      for (const [index, item] of items.entries()) {
+        expect([...item.options].sort()).toEqual([...colors].sort())
+        expect(item.sample).not.toBe(items[index - 1]?.sample)
+      }
+    }
+    expect(createColorCheck(77)).toEqual(createColorCheck(77))
+    expect(createColorCheck(77, 2)).not.toEqual(createColorCheck(77))
+  })
+
+  it('passes only a complete check without errors and names each confused pair once', () => {
+    const items = createColorCheck(31)
+    const right = items.map(({ sample }) => ({ sample, chosen: sample }))
+    expect(scoreColorCheck(right)).toEqual({ total: 10, correct: 10, passed: true, confusions: [] })
+    expect(scoreColorCheck(right.slice(1)).passed).toBe(false)
+    expect(scoreColorCheck([]).passed).toBe(false)
+
+    const wrong = right.map((response) => {
+      if (response.sample === 'blue') return { ...response, chosen: 'purple' as const }
+      if (response.sample === 'purple') return { ...response, chosen: 'blue' as const }
+      if (response.sample === 'red') return { ...response, chosen: 'green' as const }
+      return response
+    })
+    expect(scoreColorCheck(wrong)).toEqual({
+      total: 10,
+      correct: 4,
+      passed: false,
+      confusions: ['blue~purple', 'green~red'],
+    })
   })
 })

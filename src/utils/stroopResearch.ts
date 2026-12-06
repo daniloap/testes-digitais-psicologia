@@ -1,4 +1,4 @@
-export const PROTOCOL_VERSION = '1.0.0-pilot'
+export const PROTOCOL_VERSION = '1.1.0-pilot'
 
 export const CATEGORIES = ['blusa', 'calca', 'meias', 'tenis'] as const
 export type Category = (typeof CATEGORIES)[number]
@@ -11,6 +11,9 @@ export const CATEGORY_LABELS: Record<Category, string> = {
 }
 
 // Approximate equal luminance in sRGB (CIELAB L* 57, D65). Verify on the study tablet.
+// Equal luminance leaves hue as the only cue: under simulated red-green or blue-yellow
+// colour vision deficiency some pairs become nearly identical, so every session starts
+// with the colour check below and its result is stored with the records.
 export const PALETTE = {
   amber: { label: 'Dourado', hex: '#B0803D' },
   blue: { label: 'Azul', hex: '#2C8FD5' },
@@ -29,6 +32,7 @@ export const TIMING = {
 
 export const TRAINING_CRITERION = 7
 export const MIN_PRIMARY_CORRECT_PER_CONDITION = 16
+export const COLOR_CHECK_REPETITIONS = 2
 
 export type Scenario = 'wardrobe' | 'neutral'
 export type Condition = 'congruent' | 'incongruent' | 'neutral' | 'achromatic' | 'simple'
@@ -103,6 +107,24 @@ export interface TrialRecord extends Trial {
   eligibleForAccuracy: boolean
   eligibleForLatency: boolean
   technicalFlags: TechnicalFlag[]
+}
+
+export interface ColorCheckItem {
+  sample: ColorId
+  options: ColorId[]
+}
+
+export interface ColorCheckResponse {
+  sample: ColorId
+  chosen: ColorId
+  atMs?: number
+}
+
+export interface ColorCheckResult {
+  total: number
+  correct: number
+  passed: boolean
+  confusions: string[]
 }
 
 export interface ConditionSummary {
@@ -421,6 +443,33 @@ export function createSessionPlan(
       ...scoredBlocks,
     ],
     repeatTraining: trainingBlock('training-2', categoryByPosition, randomFor('training-2')),
+  }
+}
+
+// Untimed matching-to-sample screen for the task palette. Each colour is the sample
+// COLOR_CHECK_REPETITIONS times and all five colours are offered at every item, so a
+// pair the person cannot tell apart shows up as a wrong choice.
+export function createColorCheck(seed: number, attempt = 1): ColorCheckItem[] {
+  const random = seededRandom(hash(`${seed}/color-check/${attempt}`))
+  const items: ColorCheckItem[] = []
+  for (let repetition = 0; repetition < COLOR_CHECK_REPETITIONS; repetition++) {
+    let samples = shuffle(COLORS, random)
+    const previous = items[items.length - 1]?.sample
+    if (samples[0] === previous) samples = [...samples.slice(1), samples[0]!]
+    for (const sample of samples) items.push({ sample, options: shuffle(COLORS, random) })
+  }
+  return items
+}
+
+export function scoreColorCheck(responses: readonly ColorCheckResponse[]): ColorCheckResult {
+  const errors = responses.filter(({ sample, chosen }) => sample !== chosen)
+  const confusions = [...new Set(errors.map(({ sample, chosen }) => [sample, chosen].sort().join('~')))].sort()
+  const expected = COLORS.length * COLOR_CHECK_REPETITIONS
+  return {
+    total: responses.length,
+    correct: responses.length - errors.length,
+    passed: responses.length === expected && errors.length === 0,
+    confusions,
   }
 }
 

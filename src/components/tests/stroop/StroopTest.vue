@@ -21,6 +21,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   response: [position: number, time: number, input: string, primary: boolean]
+  miss: [input: string]
 }>()
 
 const icons = { blusa: ShirtIcon, calca: PantsIcon, meias: SocksIcon, tenis: ShoesIcon }
@@ -39,13 +40,19 @@ function pointer(position: number, event: PointerEvent) {
   emit('response', position, event.timeStamp, event.pointerType || 'pointer', event.isPrimary)
 }
 
+// Touches on the panel that land outside every response area.
+function outside(event: PointerEvent) {
+  if (event.target instanceof Element && event.target.closest('button')) return
+  emit('miss', event.pointerType || 'pointer')
+}
+
 function keyboardClick(position: number, event: MouseEvent) {
   if (event.detail === 0) emit('response', position, event.timeStamp, 'keyboard', true)
 }
 </script>
 
 <template>
-  <div class="experiment" :class="{ wardrobe: block.scenario === 'wardrobe' }">
+  <div class="experiment" :class="{ wardrobe: block.scenario === 'wardrobe' }" @pointerdown="outside">
     <div class="experiment-backdrop" aria-hidden="true"></div>
 
     <template v-if="!simple">

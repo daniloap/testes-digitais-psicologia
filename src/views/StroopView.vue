@@ -1,22 +1,34 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, RouterLink } from 'vue-router'
+import ColorCheck from '@/components/tests/stroop/ColorCheck.vue'
 import StroopTest from '@/components/tests/stroop/StroopTest.vue'
 import {
   MIN_PRIMARY_CORRECT_PER_CONDITION,
   PALETTE,
   PROTOCOL_VERSION,
   TRAINING_CRITERION,
+  type ColorId,
+  type Condition,
   type Scenario,
   type SessionKind,
 } from '@/utils/stroopResearch'
-import { downloadResearchSession, validateParticipantCode, type ResearchMode } from '@/utils/stroopResearchData'
+import { clearBackup, readBackup, writeBackup } from '@/utils/stroopResearchBackup'
+import {
+  closeUnloadedSession,
+  downloadResearchSession,
+  validateParticipantCode,
+  type ResearchMode,
+  type ResearchSession,
+} from '@/utils/stroopResearchData'
 import { useStroopResearch } from '@/utils/useStroopResearch'
 
 const {
   step, plan, session, blockIndex, trialIndex, repeatingTraining, block, activeTrial,
   feedback, pauseReason, finishedStatus, recordedCount, summary,
-  startSession, startBlock, pause, resume, respond, finishSession, reset,
+  colorItems, colorResult, colorAttempt, backupFailed,
+  startSession, startColorCheck, finishColorCheck, continueAfterColorCheck,
+  startBlock, pause, resume, respond, miss, finishSession, markExported, reset,
 } = useStroopResearch()
 
 const mode = ref<ResearchMode>('research')
@@ -29,6 +41,10 @@ const downloadStatus = ref('')
 const confirmStop = ref(false)
 const saved = ref(false)
 const panelHeading = ref<HTMLElement | null>(null)
+const recovered = shallowRef<ResearchSession | null>(null)
+const recoveredSavedAt = ref('')
+const recoveredExported = ref(false)
+const recoveryStatus = ref('')
 
 const scenarioNames: Record<Scenario, string> = {
   wardrobe: 'Guarda-roupa',
@@ -66,15 +82,94 @@ const instruction = computed(() => {
 })
 const confirmations = computed(() => step.value === 'review' && !saved.value)
 const stepsTotal = computed(() => plan.value?.blocks.length ?? 0)
+const colorConfusions = computed(() =>
+  (colorResult.value?.confusions ?? []).map((pair) =>
+    pair.split('~').map((id) => PALETTE[id as ColorId].label.toLowerCase()).join(' e '),
+  ),
+)
+
+const conditionNames: Record<Condition, string> = {
+  simple: 'Alvo simples',
+  achromatic: 'Peça sem cor',
+  congruent: 'Congruente',
+  incongruent: 'Incongruente',
+  neutral: 'Neutra',
+}
+const kindOrder = ['simple', 'baseline', 'training', 'scored']
+const conditionOrder = Object.keys(conditionNames)
+const qualityRows = computed(() => {
+  const scenarios: Array<Scenario | null> = plan.value?.scenarioOrder ?? []
+  return [...(summary.value?.byCondition ?? [])]
+    .sort((first, second) =>
+      kindOrder.indexOf(first.kind) - kindOrder.indexOf(second.kind) ||
+      scenarios.indexOf(first.scenario) - scenarios.indexOf(second.scenario) ||
+      conditionOrder.indexOf(first.condition) - conditionOrder.indexOf(second.condition),
+    )
+    .map((entry) => {
+      const condition = conditionNames[entry.condition]
+      let label = condition
+      if (entry.kind === 'training') label = `Treino: ${condition.toLowerCase()}`
+      if (entry.kind === 'scored' && entry.scenario) {
+        label = `${scenarioNames[entry.scenario]}: ${condition.toLowerCase()}`
+      }
+      return {
+        key: `${entry.kind}/${entry.scenario}/${entry.condition}`,
+        label,
+        eligible: entry.eligibleCount,
+        correct: entry.correctCount,
+        colorErrors: entry.colorErrorCount,
+        otherErrors: entry.otherErrorCount,
+        omissions: entry.omissionCount,
+        excluded: entry.anticipationCount + entry.invalidCount,
+        medianRt: entry.medianRtMs,
+      }
+    })
+})
 
 watch(step, async (value) => {
-  if (value === 'stimuli') return
+  if (value === 'stimuli' || value === 'colors') return
   await nextTick()
   panelHeading.value?.focus()
 })
 
+// A research session left without export (closed tab, reload, crash) comes back from
+// the local copy so the examiner can export or discard it before the next visit.
+function loadRecovered() {
+  const backup = readBackup()
+  if (!backup || backup.exported || backup.session.mode !== 'research') return
+  recovered.value = closeUnloadedSession(backup.session, backup.savedAtUtc)
+  recoveredSavedAt.value = new Intl.DateTimeFormat('pt-BR', {
+    dateStyle: 'short',
+    timeStyle: 'short',
+  }).format(new Date(backup.savedAtUtc))
+}
+
+function exportRecovered(format: 'json' | 'csv') {
+  if (!recovered.value) return
+  try {
+    downloadResearchSession(recovered.value, format)
+    writeBackup(recovered.value, true)
+    recoveredExported.value = true
+    recoveryStatus.value = `Exportação ${format.toUpperCase()} solicitada. Confira o arquivo na pasta de downloads.`
+  } catch {
+    recoveryStatus.value = 'O navegador não iniciou o download. Tente novamente.'
+  }
+}
+
+function discardRecovered() {
+  if (!recoveredExported.value && !window.confirm('Descartar os registros desta sessão? A ação não pode ser desfeita.')) return
+  clearBackup()
+  recovered.value = null
+  recoveredExported.value = false
+  recoveryStatus.value = ''
+}
+
 function submitSetup() {
   formError.value = ''
+  if (mode.value === 'research' && recovered.value && !recoveredExported.value) {
+    formError.value = 'Exporte ou descarte a sessão anterior antes de iniciar outra aplicação.'
+    return
+  }
   const order = allocation.value ?? (mode.value === 'demo' ? 1 : null)
   const code = mode.value === 'demo' ? `DEMO-${order}` : participantCode.value.trim().toUpperCase()
   const equipment = mode.value === 'demo' ? '' : deviceCode.value.trim().toUpperCase()
@@ -97,6 +192,7 @@ function submitSetup() {
   saved.value = false
   try {
     startSession(code, order, sessionKind.value, equipment, mode.value)
+    if (mode.value === 'research') recovered.value = null
   } catch {
     formError.value = 'Não foi possível preparar a sequência. Verifique os dados e tente novamente.'
   }
@@ -118,6 +214,7 @@ function exportSession(format: 'json' | 'csv') {
     downloadResearchSession(session.value, format)
     downloadStatus.value = `Exportação ${format.toUpperCase()} solicitada. Confira o arquivo na pasta de downloads.`
     saved.value = true
+    markExported()
   } catch {
     downloadStatus.value = 'O navegador não iniciou o download. Tente novamente.'
   }
@@ -138,10 +235,30 @@ function formatNumber(value: number | null | undefined, decimals = 0) {
   return new Intl.NumberFormat('pt-BR', { maximumFractionDigits: decimals }).format(value)
 }
 
+function hasUnsavedRecords() {
+  return step.value !== 'setup' && !(step.value === 'review' && saved.value)
+}
+
+// Reload, closed tab or browser back: the browser asks before leaving.
+function warnBeforeUnload(event: BeforeUnloadEvent) {
+  if (!hasUnsavedRecords()) return
+  event.preventDefault()
+  event.returnValue = true
+}
+
+onMounted(() => {
+  loadRecovered()
+  window.addEventListener('beforeunload', warnBeforeUnload)
+})
+
+onBeforeUnmount(() => window.removeEventListener('beforeunload', warnBeforeUnload))
+
 onBeforeRouteLeave(() => {
-  if (step.value === 'setup' || (step.value === 'review' && saved.value)) return true
+  if (!hasUnsavedRecords()) return true
   pause('interrupted')
-  return window.confirm('Sair da tarefa e descartar os registros ainda não exportados?')
+  if (!window.confirm('Sair da tarefa e descartar os registros ainda não exportados?')) return false
+  reset()
+  return true
 })
 </script>
 
@@ -153,6 +270,19 @@ onBeforeRouteLeave(() => {
       </RouterLink>
       <span>{{ session?.mode === 'demo' ? 'Demonstração' : 'Tarefa de interferência' }} <span class="header-divider">/</span> <span class="version">{{ PROTOCOL_VERSION }}</span></span>
     </header>
+
+    <section v-if="step === 'setup' && recovered" class="sheet recovery" aria-labelledby="recovery-title">
+      <p class="kicker">Cópia de segurança</p>
+      <h2 id="recovery-title">Sessão anterior sem exportação</h2>
+      <p class="intro-text">{{ recovered.participantCode }} · {{ recovered.sessionKind === 'initial' ? 'Sessão inicial' : 'Reteste' }} · {{ recovered.recordedTrials.length }} tentativas registradas · última gravação em {{ recoveredSavedAt }}</p>
+      <p class="stage-note">A página foi fechada antes da exportação e os registros ficaram guardados neste navegador. Exporte os arquivos e remova a cópia antes da próxima aplicação.</p>
+      <div class="actions">
+        <button type="button" class="action primary" @click="exportRecovered('json')">Exportar JSON</button>
+        <button type="button" class="action secondary" @click="exportRecovered('csv')">Exportar CSV</button>
+        <button type="button" class="action ghost" @click="discardRecovered">{{ recoveredExported ? 'Remover cópia deste navegador' : 'Descartar registros' }}</button>
+      </div>
+      <p v-if="recoveryStatus" class="stage-note" role="status">{{ recoveryStatus }}</p>
+    </section>
 
     <section v-if="step === 'setup'" class="sheet setup" aria-labelledby="research-title">
       <div class="setup-intro">
@@ -166,7 +296,7 @@ onBeforeRouteLeave(() => {
         </dl>
         <details>
           <summary>Preparação do equipamento</summary>
-          <p>Use o tablet calibrado, com a orientação, o brilho e o navegador definidos no protocolo. Verifique se a pessoa distingue as cinco cores antes da aplicação.</p>
+          <p>Use o tablet calibrado, com a orientação, o brilho e o navegador definidos no protocolo. A sessão começa com uma verificação das cinco cores, e o resultado fica registrado.</p>
           <ul class="palette" aria-label="Cores da tarefa">
             <li v-for="(color, id) in PALETTE" :key="id">
               <span :style="{ backgroundColor: color.hex }" aria-hidden="true"></span>{{ color.label }}
@@ -221,6 +351,45 @@ onBeforeRouteLeave(() => {
         </div>
       </section>
 
+      <section v-else-if="step === 'colors-intro'" class="sheet message-panel" aria-labelledby="colors-title">
+        <p class="kicker">Preparação</p>
+        <h1 id="colors-title" ref="panelHeading" tabindex="-1">Verificação das cores</h1>
+        <p>Antes da tarefa, a pessoa compara as cinco cores usadas nos compartimentos.</p>
+        <p>Toque no quadro de baixo que tem a mesma cor do quadro de cima. Não há limite de tempo.</p>
+        <div class="actions">
+          <button type="button" class="action primary" @click="startColorCheck">Iniciar verificação</button>
+          <button type="button" class="action ghost" @click="askToStop">Encerrar sessão</button>
+        </div>
+        <p v-if="backupFailed" class="stage-note" role="status">Este navegador bloqueou a cópia de segurança local. Exporte os registros antes de fechar a página.</p>
+      </section>
+
+      <section v-else-if="step === 'colors'" class="task-panel" aria-label="Verificação das cores">
+        <div class="task-top">
+          <div>
+            <p class="kicker">Preparação</p>
+            <h1>Compare as cores</h1>
+          </div>
+        </div>
+        <ColorCheck :key="colorAttempt" :items="colorItems" @done="finishColorCheck" />
+        <div class="task-footer">
+          <p>Toque no quadro de baixo que tem a mesma cor do quadro de cima.</p>
+          <button type="button" class="action ghost" @click="askToStop">Encerrar</button>
+        </div>
+      </section>
+
+      <section v-else-if="step === 'colors-result'" class="sheet message-panel" aria-labelledby="colors-result-title">
+        <p class="kicker">Preparação</p>
+        <h1 id="colors-result-title" ref="panelHeading" tabindex="-1">Cores trocadas na verificação</h1>
+        <p>A pessoa acertou {{ colorResult?.correct }} de {{ colorResult?.total }} comparações.<template v-if="colorConfusions.length"> Trocas: {{ colorConfusions.join('; ') }}.</template></p>
+        <p>Confira o brilho da tela, a iluminação da sala e o uso de óculos, e repita a verificação. Se as trocas persistirem, siga o critério definido no protocolo.</p>
+        <div class="actions">
+          <button type="button" class="action primary" @click="startColorCheck">Repetir verificação</button>
+          <button type="button" class="action secondary" @click="continueAfterColorCheck">Continuar mesmo assim</button>
+          <button type="button" class="action ghost" @click="askToStop">Encerrar sessão</button>
+        </div>
+        <p class="stage-note">O resultado de cada verificação fica registrado na sessão.</p>
+      </section>
+
       <section v-else-if="step === 'instructions'" class="sheet message-panel" aria-labelledby="block-title">
         <p class="kicker">Etapa {{ blockIndex + 1 }} de {{ stepsTotal }}</p>
         <h1 id="block-title" ref="panelHeading" tabindex="-1">{{ sectionTitle }}</h1>
@@ -252,7 +421,7 @@ onBeforeRouteLeave(() => {
           </div>
           <span class="trial-counter" aria-label="Progresso">{{ Math.min(trialIndex, block.trials.length) }} / {{ block.trials.length }}</span>
         </div>
-        <StroopTest :block="block" :categories="plan.categoryByPosition" :trial="activeTrial" :feedback="feedback" @response="respond" />
+        <StroopTest :block="block" :categories="plan.categoryByPosition" :trial="activeTrial" :feedback="feedback" @response="respond" @miss="miss" />
         <div class="task-footer">
           <p>{{ instruction }}</p>
           <button type="button" class="action ghost" @click="pause('interrupted')">Pausar</button>
@@ -273,6 +442,40 @@ onBeforeRouteLeave(() => {
         <div><dt>Acertos válidos no guarda-roupa</dt><dd>{{ summary?.primary.congruentCorrect ?? 0 }} congruentes · {{ summary?.primary.incongruentCorrect ?? 0 }} incongruentes</dd></div>
       </dl>
       <p class="stage-note">O custo exige pelo menos {{ MIN_PRIMARY_CORRECT_PER_CONDITION }} acertos válidos em cada uma dessas duas condições. Os registros individuais servem à análise de pesquisa.</p>
+      <p v-if="session.colorCheck" class="stage-note">Verificação das cores: {{ session.colorCheck.correct }} de {{ session.colorCheck.total }} comparações corretas{{ session.colorCheck.attempts > 1 ? `, em ${session.colorCheck.attempts} verificações` : '' }}{{ session.colorCheck.overridden ? '. Aplicação mantida pelo avaliador após trocas de cor' : '' }}.</p>
+
+      <details v-if="qualityRows.length" class="quality">
+        <summary>Resumo por condição</summary>
+        <div class="table-scroll">
+          <table>
+            <caption>Contagens e mediana da latência dos acertos válidos, para conferência da aplicação.</caption>
+            <thead>
+              <tr>
+                <th scope="col">Condição</th>
+                <th scope="col">Válidas</th>
+                <th scope="col">Acertos</th>
+                <th scope="col">Erros de cor</th>
+                <th scope="col">Outros erros</th>
+                <th scope="col">Omissões</th>
+                <th scope="col">Excluídas</th>
+                <th scope="col">Mediana (ms)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in qualityRows" :key="row.key">
+                <th scope="row">{{ row.label }}</th>
+                <td>{{ row.eligible }}</td>
+                <td>{{ row.correct }}</td>
+                <td>{{ row.colorErrors }}</td>
+                <td>{{ row.otherErrors }}</td>
+                <td>{{ row.omissions }}</td>
+                <td>{{ row.excluded }}</td>
+                <td>{{ row.medianRt === null ? '' : formatNumber(row.medianRt) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
 
       <div class="actions export-actions">
         <button type="button" class="action primary" @click="exportSession('json')">Exportar JSON</button>
@@ -280,7 +483,9 @@ onBeforeRouteLeave(() => {
         <button type="button" class="action ghost" @click="newSession">Nova sessão</button>
       </div>
       <p v-if="downloadStatus" class="stage-note" role="status">{{ downloadStatus }}</p>
-      <p class="stage-note">O navegador mantém os dados desta página apenas durante a sessão. Transfira os arquivos para o ambiente de pesquisa autorizado.</p>
+      <p v-if="session.mode === 'demo'" class="stage-note">Sessões de demonstração ficam nesta página apenas até a exportação.</p>
+      <p v-else-if="backupFailed" class="stage-note">Este navegador bloqueou a cópia de segurança local. Exporte os registros antes de fechar a página e transfira os arquivos para o ambiente de pesquisa autorizado.</p>
+      <p v-else class="stage-note">Uma cópia de segurança destes registros fica neste navegador até a próxima sessão. Transfira os arquivos exportados para o ambiente de pesquisa autorizado.</p>
     </section>
   </main>
 </template>
@@ -441,9 +646,27 @@ details p { margin: 8px 0; }
 .task-top .kicker { margin-bottom: 4px; }
 .trial-counter { white-space: nowrap; font-weight: 650; color: var(--muted); font-size: .92rem; font-variant-numeric: tabular-nums; }
 .task-footer { padding-top: 8px; }
-.task-footer p { color: var(--muted); line-height: 1.4; font-size: .9rem; }
+.task-footer p { color: var(--muted); line-height: 1.4; font-size: 1rem; }
+
+.recovery {
+  margin-bottom: 18px;
+  padding: clamp(18px, 3vw, 30px) clamp(22px, 4.5vw, 58px);
+  border-color: #d5b678;
+  background: #fdf8ec;
+}
+.recovery h2 { margin-bottom: 8px; }
+.recovery .actions { margin-top: 16px; }
 
 .review { max-width: 800px; }
+.quality { margin-top: 18px; }
+.table-scroll { overflow-x: auto; margin-top: 10px; }
+.quality table { width: 100%; border-collapse: collapse; color: var(--text); font-size: .88rem; font-variant-numeric: tabular-nums; }
+.quality caption { caption-side: top; text-align: left; color: var(--muted); font-size: .82rem; margin-bottom: 8px; }
+.quality th, .quality td { padding: 7px 8px; border-bottom: 1px solid var(--stroke); text-align: right; }
+.quality th:first-child { text-align: left; padding-left: 0; }
+.quality td:last-child, .quality th:last-child { padding-right: 0; }
+.quality thead th { color: var(--muted); font-size: .78rem; font-weight: 700; line-height: 1.25; vertical-align: bottom; }
+.quality tbody th { font-weight: 600; }
 .review > p:not(.kicker) { margin-bottom: 12px; }
 .review-metrics { display: grid; grid-template-columns: .85fr .85fr 1.25fr; gap: 10px; margin-top: 26px; }
 .review-metrics div { border: 1px solid var(--stroke); border-radius: 11px; padding: 16px; background: var(--base); }

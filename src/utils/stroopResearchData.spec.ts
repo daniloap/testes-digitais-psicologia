@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
-import { recordTrial, type Trial } from './stroopResearch'
+import { createColorCheck, recordTrial, scoreColorCheck, type Trial } from './stroopResearch'
 import {
   appendResearchEvent,
   appendResearchTrial,
   captureResearchDevice,
+  closeUnloadedSession,
   completeResearchSession,
   createResearchSession,
+  overrideColorCheck,
+  recordColorCheck,
   researchCsv,
   researchJson,
   validateParticipantCode,
@@ -112,5 +115,84 @@ describe('research session records', () => {
     } finally {
       agent.mockRestore()
     }
+  })
+})
+
+describe('research colour check records', () => {
+  const answers = createColorCheck(30712).map(({ sample }, index) => ({ sample, chosen: sample, atMs: 1000 + index }))
+
+  it('stores every choice, counts attempts and keeps the override with the session', () => {
+    const session = createResearchSession({ plan, version: 'pilot-1' })
+    expect(session.colorCheck).toBeNull()
+
+    const confused = answers.map((answer) =>
+      answer.sample === 'green' ? { ...answer, chosen: 'red' as const } : answer,
+    )
+    recordColorCheck(session, confused, scoreColorCheck(confused))
+    expect(session.colorCheck).toEqual({
+      attempts: 1,
+      total: 10,
+      correct: 8,
+      passed: false,
+      overridden: false,
+      confusions: ['green~red'],
+    })
+    const choices = session.events.filter(({ type }) => type === 'color-check-response')
+    expect(choices).toHaveLength(10)
+    expect(choices.map(({ atMs }) => atMs)).toEqual(answers.map(({ atMs }) => atMs))
+    expect(choices.filter(({ count }) => count === 0).map(({ reason }) => reason)).toEqual(['green>red', 'green>red'])
+    expect(session.events[session.events.length - 1]).toMatchObject({
+      type: 'color-check-completed',
+      reason: 'failed',
+      count: 8,
+    })
+
+    overrideColorCheck(session)
+    expect(session.colorCheck?.overridden).toBe(true)
+    expect(session.events[session.events.length - 1]?.type).toBe('color-check-overridden')
+
+    recordColorCheck(session, answers, scoreColorCheck(answers))
+    expect(session.colorCheck).toMatchObject({ attempts: 2, correct: 10, passed: true, overridden: false })
+    overrideColorCheck(session)
+    expect(session.colorCheck?.overridden).toBe(false)
+
+    const [header, firstRow] = researchCsv(session).split('\r\n')
+    const headers = header!.replace(/^\uFEFF/, '').split(',')
+    const cells = firstRow!.split(',')
+    expect(cells[headers.indexOf('color_check_passed')]).toBe('true')
+    expect(cells[headers.indexOf('color_check_correct')]).toBe('10')
+    expect(cells[headers.indexOf('color_check_attempts')]).toBe('2')
+    expect(JSON.parse(researchJson(session)).colorCheck.passed).toBe(true)
+  })
+
+  it('leaves the colour columns empty when no check was recorded', () => {
+    const session = createResearchSession({ plan, version: 'pilot-1' })
+    const [header, firstRow] = researchCsv(session).split('\r\n')
+    const headers = header!.replace(/^\uFEFF/, '').split(',')
+    expect(firstRow!.split(',')[headers.indexOf('color_check_passed')]).toBe('')
+  })
+})
+
+describe('research session recovery', () => {
+  it('closes a session cut off by a page unload without reading a new clock', () => {
+    const session = createResearchSession({ plan, version: 'pilot-1' })
+    const outcome = recordTrial(trial, { responsePosition: 0, onsetMs: 100, responseMs: 550 })
+    appendResearchTrial(session, outcome, { committedAtMs: 551 })
+    appendResearchEvent(session, { type: 'block-paused', atMs: 900 })
+
+    const restored = JSON.parse(researchJson(session))
+    const closed = closeUnloadedSession(restored, '2026-12-05T18:30:00.000Z')
+    expect(closed).toMatchObject({ status: 'interrupted', endedAtUtc: '2026-12-05T18:30:00.000Z' })
+    expect(closed.recordedTrials).toHaveLength(1)
+    expect(closed.events[closed.events.length - 1]).toMatchObject({
+      sequence: 4,
+      type: 'session-ended',
+      reason: 'page-unloaded',
+      atMs: 900,
+    })
+    expect(restored.status).toBe('in-progress')
+
+    completeResearchSession(session, 'completed')
+    expect(closeUnloadedSession(session, '2026-12-05T18:30:00.000Z')).toBe(session)
   })
 })
