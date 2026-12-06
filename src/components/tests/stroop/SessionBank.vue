@@ -3,7 +3,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { summaryCsv, trialsCsv } from '@/utils/stroopDataset'
 import { downloadBlob, type ResearchSession } from '@/utils/stroopResearchData'
 import { markSessions, type SessionStore, type StoredSession } from '@/utils/stroopSessionStore'
-import { readUploadKey, saveUploadKey, uploadConfigured, uploadSession } from '@/utils/stroopUpload'
+import { checkUploadKey, readUploadKey, saveUploadKey, uploadConfigured, uploadSession } from '@/utils/stroopUpload'
 
 // The sessions kept on this device: list, joint exports, removal and upload to the sheet.
 const props = defineProps<{ store: SessionStore | null; version: number }>()
@@ -13,6 +13,7 @@ const entries = shallowRef<StoredSession[]>([])
 const status = ref('')
 const uploadKey = ref(readUploadKey())
 const sending = ref(false)
+const checking = ref(false)
 const canUpload = uploadConfigured()
 
 const pending = computed(() => entries.value.filter((entry) => !entry.exported && !entry.sent).length)
@@ -104,10 +105,31 @@ async function clearAll() {
   status.value = 'Sessões apagadas deste aparelho.'
 }
 
-function saveKey() {
-  status.value = saveUploadKey(uploadKey.value)
-    ? uploadKey.value.trim() ? 'Chave guardada neste aparelho.' : 'Chave removida. As sessões não serão enviadas.'
-    : 'Este navegador não permite guardar a chave.'
+// The key is checked with the spreadsheet before it is kept: a typing mistake shows up
+// here, and not at the end of the first session.
+async function saveKey() {
+  if (checking.value) return
+  const typed = uploadKey.value.trim()
+  const refusedByBrowser = 'Este navegador não permite guardar a chave.'
+  if (!typed) {
+    status.value = saveUploadKey('') ? 'Chave removida. As sessões não serão enviadas.' : refusedByBrowser
+    return
+  }
+  checking.value = true
+  status.value = 'Conferindo a chave com a planilha.'
+  const answer = await checkUploadKey(typed)
+  checking.value = false
+  if (answer === 'refused') {
+    status.value = 'A planilha recusou esta chave, que não foi guardada. Confira a digitação.'
+    return
+  }
+  if (!saveUploadKey(typed)) {
+    status.value = refusedByBrowser
+    return
+  }
+  status.value = answer === 'accepted'
+    ? 'Chave conferida com a planilha e guardada neste aparelho.'
+    : 'Sem resposta da planilha. A chave foi guardada sem conferência.'
 }
 
 async function sendPending() {
@@ -159,7 +181,7 @@ async function sendPending() {
         <label for="upload-key">Chave do estudo, para envio à planilha</label>
         <div>
           <input id="upload-key" v-model="uploadKey" type="text" maxlength="40" autocomplete="off" spellcheck="false" autocapitalize="characters" />
-          <button type="submit" class="button">Guardar chave</button>
+          <button type="submit" class="button" :disabled="checking">{{ checking ? 'Conferindo' : 'Guardar chave' }}</button>
           <button v-if="unsent > 0" type="button" class="button" :disabled="sending" @click="sendPending">
             {{ sending ? 'Enviando' : `Enviar pendentes (${unsent})` }}
           </button>

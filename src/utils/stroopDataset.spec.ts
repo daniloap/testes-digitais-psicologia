@@ -4,7 +4,7 @@ import { buildSessionReport } from './stroopReport'
 import { parseResearchCsv, researchCsv, researchJson } from './stroopResearchData'
 import { device, runSession } from './stroopSessionFixture'
 import { markSessions, memoryStore, storeSession } from './stroopSessionStore'
-import { uploadSession } from './stroopUpload'
+import { checkUploadKey, uploadSession } from './stroopUpload'
 
 const first = runSession(Number.POSITIVE_INFINITY, device, 'P-101', 1)
 const second = runSession(Number.POSITIVE_INFINITY, device, 'P-102', 2)
@@ -103,5 +103,26 @@ describe('upload to the spreadsheet', () => {
     expect((await uploadSession(first, 'K', address, async () => { throw new Error('offline') })).message).toContain('Sem conexão')
     expect((await uploadSession(first, '', address, answer({ ok: true }))).message).toContain('chave do estudo')
     expect((await uploadSession(first, 'K', '', answer({ ok: true }))).message).toContain('não está configurado')
+    expect((await uploadSession(first, 'K', address, answer({ ok: false, error: 'full' }))).message).toContain('está cheia')
+    expect((await uploadSession(first, 'K', address, answer('texto'))).ok).toBe(false)
+  })
+
+  it('checks the key with the spreadsheet without sending a session', async () => {
+    const address = 'https://exemplo.test/exec'
+    let body: unknown = null
+    const accepted = await checkUploadKey(' abcd-efgh ', address, async (_, init) => {
+      body = JSON.parse(init.body as string)
+      return { ok: true, json: async () => ({ ok: true, checked: true }) }
+    })
+    expect(accepted).toBe('accepted')
+    expect(body).toEqual({ action: 'check', key: 'abcd-efgh' })
+    expect(await checkUploadKey('K', address, answer({ ok: false, error: 'key' }))).toBe('refused')
+    // Anything else leaves the key unchecked: an older script, a failure or no connection.
+    expect(await checkUploadKey('K', address, answer({ ok: false, error: 'format' }))).toBe('unreachable')
+    expect(await checkUploadKey('K', address, answer({ ok: true }))).toBe('unreachable')
+    expect(await checkUploadKey('K', address, answer(null, false))).toBe('unreachable')
+    expect(await checkUploadKey('K', address, async () => { throw new Error('offline') })).toBe('unreachable')
+    expect(await checkUploadKey('K', '', answer({ ok: true, checked: true }))).toBe('unreachable')
+    expect(await checkUploadKey('  ', address, answer({ ok: true, checked: true }))).toBe('unreachable')
   })
 })

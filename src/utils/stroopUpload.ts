@@ -36,23 +36,58 @@ export function saveUploadKey(key: string): boolean {
 
 type Sender = (address: string, init: RequestInit) => Promise<{ ok: boolean; json(): Promise<unknown> }>
 
+interface ScriptAnswer {
+  ok?: boolean
+  duplicate?: boolean
+  checked?: boolean
+  error?: string
+}
+
+// One request to the script. Plain text keeps the request simple for the browser; the
+// script reads it as JSON. Returns null when the script did not answer in its own format.
+async function ask(endpoint: string, body: unknown, send: Sender): Promise<ScriptAnswer | null> {
+  const response = await send(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) return null
+  const answer = await response.json()
+  return typeof answer === 'object' && answer !== null ? (answer as ScriptAnswer) : null
+}
+
+const defaultSender: Sender = (address, init) => fetch(address, init)
+
+export type KeyCheck = 'accepted' | 'refused' | 'unreachable'
+
+// Asks the spreadsheet whether the key typed on this device is the key of the study. No
+// session travels with the question.
+export async function checkUploadKey(
+  key: string,
+  endpoint: string = UPLOAD_ENDPOINT,
+  send: Sender = defaultSender,
+): Promise<KeyCheck> {
+  if (!uploadConfigured(endpoint) || !key.trim()) return 'unreachable'
+  try {
+    const answer = await ask(endpoint, { action: 'check', key: key.trim() }, send)
+    if (answer?.ok === true && answer.checked === true) return 'accepted'
+    return answer?.ok === false && answer.error === 'key' ? 'refused' : 'unreachable'
+  } catch {
+    return 'unreachable'
+  }
+}
+
 export async function uploadSession(
   session: ResearchSession,
   key: string,
   endpoint: string = UPLOAD_ENDPOINT,
-  send: Sender = (address, init) => fetch(address, init),
+  send: Sender = defaultSender,
 ): Promise<UploadResult> {
   if (!uploadConfigured(endpoint)) return { ok: false, duplicate: false, message: 'O envio para a planilha não está configurado.' }
   if (!key.trim()) return { ok: false, duplicate: false, message: 'Informe a chave do estudo para enviar as sessões.' }
-  let answer: { ok?: boolean; duplicate?: boolean; error?: string } | null
+  let answer: ScriptAnswer | null
   try {
-    // Plain text keeps the request simple for the browser; the script reads it as JSON.
-    const response = await send(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(uploadPayload(session, key.trim())),
-    })
-    answer = response.ok ? ((await response.json()) as typeof answer) : null
+    answer = await ask(endpoint, uploadPayload(session, key.trim()), send)
   } catch {
     return { ok: false, duplicate: false, message: 'Sem conexão com a planilha. A sessão continua guardada neste aparelho.' }
   }
@@ -63,6 +98,7 @@ export async function uploadSession(
       message: answer.duplicate ? 'A planilha já tinha esta sessão.' : 'Sessão recebida pela planilha.',
     }
   }
-  if (answer?.error === 'key') return { ok: false, duplicate: false, message: 'A planilha recusou a chave do estudo.' }
+  if (answer?.error === 'key') return { ok: false, duplicate: false, message: 'A planilha recusou a chave do estudo. A sessão continua guardada neste aparelho.' }
+  if (answer?.error === 'full') return { ok: false, duplicate: false, message: 'A planilha do estudo está cheia. A sessão continua guardada neste aparelho.' }
   return { ok: false, duplicate: false, message: 'A planilha não confirmou o recebimento. A sessão continua guardada neste aparelho.' }
 }

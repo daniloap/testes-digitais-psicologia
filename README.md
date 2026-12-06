@@ -128,7 +128,7 @@ O relatório é descritivo. A tarefa não tem normas nem estudos de precisão e 
 
 A lista também abre o relatório de cada sessão e permite apagar sessões. O navegador pode apagar o banco local (janela anônima, limpeza de dados do site ou longo período sem uso), portanto ele serve para reunir as sessões entre exportações e não substitui o arquivo do estudo. Sessões de demonstração não são guardadas.
 
-**Planilha Google (opcional).** A pasta `apps-script/` traz o script e as instruções para receber cada sessão em uma planilha, com uma aba de sessões e uma de tentativas. O envio só funciona depois que o endereço do script é colocado em `src/config/research.ts` e que a chave do estudo é digitada no aparelho. Sem conexão, a sessão fica no aparelho e pode ser enviada depois. Antes de usar com participantes, confirme que o protocolo aprovado permite guardar os registros pseudonimizados nesse serviço.
+**Planilha Google.** O site publicado envia as sessões para a planilha do estudo, por um script do Google Apps Script. A pasta `apps-script/` traz o script, a instalação, a capacidade e os cuidados de segurança. Um aparelho só envia depois que a chave do estudo é digitada na tela inicial, em **Chave do estudo**, e a chave é conferida com a planilha ao ser guardada. A sessão segue ao terminar. As sessões interrompidas ou feitas sem conexão ficam pendentes na lista e seguem pelo botão **Enviar pendentes**. A planilha recebe uma aba de sessões e uma de tentativas, e grava cada sessão uma vez só. O endereço do script fica em `src/config/research.ts`; com ele vazio, nada é enviado. Antes de usar com participantes, confirme que o protocolo aprovado permite guardar os registros pseudonimizados nesse serviço.
 
 ### Abrir uma sessão já exportada
 
