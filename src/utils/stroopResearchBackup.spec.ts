@@ -20,8 +20,9 @@ function newSession() {
       sessionKind: 'initial',
       list: 'B',
       seed: 30712,
-      categoryByPosition: ['meias', 'blusa', 'tenis', 'calca'],
-      scenarioOrder: ['neutral', 'wardrobe'],
+      colorByPosition: ['blue', 'red', 'green', 'amber'],
+      figureByPosition: ['f3', 'f1', 'f4', 'f2'],
+      ruleOrder: ['color', 'figure'],
     },
     version: 'pilot-1',
   })

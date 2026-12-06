@@ -6,12 +6,14 @@ import {
   recordTrial,
   scoreColorCheck,
   summarizeSession,
+  SWITCHING_TRAINING_CRITERION,
   TIMING,
   TRAINING_CRITERION,
   type Block,
   type ColorCheckItem,
   type ColorCheckResponse,
   type ColorCheckResult,
+  type Rule,
   type SessionKind,
   type SessionPlan,
   type TechnicalFlag,
@@ -68,10 +70,17 @@ export function useStroopResearch() {
   const colorAttempt = ref(0)
   const backupFailed = ref(false)
   const block = computed<Block | null>(() => {
-    if (!plan.value) return null
-    return repeatingTraining.value
-      ? plan.value.repeatTraining
-      : (plan.value.blocks[blockIndex.value] ?? null)
+    const current = plan.value?.blocks[blockIndex.value] ?? null
+    return repeatingTraining.value ? (current?.retry ?? null) : current
+  })
+  // Rule shown above the stimulus. Between trials it already announces the next trial,
+  // which gives the interval before the stimulus to prepare when the rule alternates.
+  const cueRule = computed<Rule | null>(() => {
+    if (activeTrial.value) return activeTrial.value.rule
+    const current = block.value
+    if (!current) return null
+    const upcoming = step.value === 'stimuli' ? current.trials[trialIndex.value] : current.trials[0]
+    return upcoming?.rule ?? (current.rule === 'mixed' ? null : current.rule)
   })
   const summary = computed(() => {
     if (!session.value || step.value !== 'review') return null
@@ -238,14 +247,19 @@ export function useStroopResearch() {
     const current = block.value
     if (!current || !session.value) return
     addEvent('block-ended')
-    if (current.kind === 'training') {
+    if (current.kind === 'training' || current.kind === 'switching-training') {
+      const switching = current.kind === 'switching-training'
+      const criterion = switching ? SWITCHING_TRAINING_CRITERION : TRAINING_CRITERION
       const correct = session.value.recordedTrials.filter(
         (item) => item.blockId === current.id && item.outcome === 'correct',
       ).length
-      addEvent(correct >= TRAINING_CRITERION ? 'training-passed' : 'training-criterion-not-met')
-      if (correct < TRAINING_CRITERION) {
+      addEvent(correct >= criterion ? 'training-passed' : 'training-criterion-not-met')
+      if (correct < criterion) {
         if (repeatingTraining.value) {
-          finishSession('training-failed')
+          // The single-rule blocks are complete by now: without the alternation
+          // criterion the session closes normally and only that block is left out.
+          if (switching) addEvent('switching-skipped')
+          finishSession(switching ? 'completed' : 'training-failed')
           return
         }
         repeatingTraining.value = true
@@ -315,7 +329,7 @@ export function useStroopResearch() {
     activeTrial.value = null
     const result = saveTrial(displayed, responsePosition, responseMs, pointerType)
     if (responseMs !== null) previousResponse = { trial: displayed.trial, atMs: responseMs }
-    if (displayed.trial.kind === 'training') {
+    if (displayed.trial.kind === 'training' || displayed.trial.kind === 'switching-training') {
       feedback.value = result?.outcome === 'correct'
     }
     const gap = feedback.value === null ? TIMING.intervalMs : TIMING.trainingFeedbackMs
@@ -451,7 +465,7 @@ export function useStroopResearch() {
 
   return {
     step, plan, session, blockIndex, trialIndex, repeatingTraining, block, activeTrial,
-    feedback, pauseReason, finishedStatus, recordedCount, summary,
+    feedback, pauseReason, finishedStatus, recordedCount, summary, cueRule,
     colorItems, colorResult, colorAttempt, backupFailed,
     startSession, startColorCheck, finishColorCheck, continueAfterColorCheck,
     startBlock, pause, resume, respond, miss, finishSession, markExported, reset,

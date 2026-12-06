@@ -1,21 +1,23 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import PixelFigure from './PixelFigure.vue'
 import {
-  CATEGORY_LABELS,
+  FIGURES,
+  NEUTRAL_COLOR,
   PALETTE,
   type Block,
-  type Category,
+  type ColorId,
+  type KeyFigure,
+  type Rule,
   type Trial,
 } from '@/utils/stroopResearch'
-import ShirtIcon from '@/assets/svg/shirt.svg?component'
-import PantsIcon from '@/assets/svg/pants.svg?component'
-import SocksIcon from '@/assets/svg/socks.svg?component'
-import ShoesIcon from '@/assets/svg/shoes.svg?component'
 
 const props = defineProps<{
   block: Block
-  categories: readonly Category[]
+  colors: readonly ColorId[]
+  figures: readonly KeyFigure[]
   trial: Trial | null
+  rule: Rule | null
   feedback: boolean | null
 }>()
 
@@ -24,15 +26,24 @@ const emit = defineEmits<{
   miss: [input: string]
 }>()
 
-const icons = { blusa: ShirtIcon, calca: PantsIcon, meias: SocksIcon, tenis: ShoesIcon }
-const simple = computed(() => props.block.kind === 'simple')
-const stimulusIcon = computed(() => props.trial?.category ? icons[props.trial.category] : null)
-const stimulusColor = computed(() => props.trial?.stimulusColor ? PALETTE[props.trial.stimulusColor].hex : '#64748b')
-
-function colorAt(position: number) {
-  const id = props.trial?.colorsByPosition[position]
-  return id ? PALETTE[id].hex : '#b9c1c8'
-}
+// The four response keys keep their colour and their figure for the whole session.
+// A baseline block shows only one of the two.
+const keys = computed(() =>
+  props.colors.map((color, position) => ({
+    position,
+    color: props.block.keys === 'figure' ? null : color,
+    figure: props.block.keys === 'color' ? null : props.figures[position]!,
+  })),
+)
+const sampleColor = computed(() => {
+  const color = props.trial?.sampleColor
+  if (!color) return null
+  return color === 'gray' ? NEUTRAL_COLOR.hex : PALETTE[color].hex
+})
+const sampleRows = computed(() => {
+  const figure = props.trial?.sampleFigure
+  return !figure || figure === 'patch' ? null : FIGURES[figure]
+})
 
 function pointer(position: number, event: PointerEvent) {
   if (event.button !== 0) return
@@ -52,52 +63,64 @@ function keyboardClick(position: number, event: MouseEvent) {
 </script>
 
 <template>
-  <div class="experiment" :class="{ wardrobe: block.scenario === 'wardrobe' }" @pointerdown="outside">
-    <div class="experiment-backdrop" aria-hidden="true"></div>
-
-    <template v-if="!simple">
+  <div class="experiment" :data-rule="rule ?? ''" :data-keys="block.keys" @pointerdown="outside">
+    <template v-if="block.keys !== 'none'">
       <button
-        v-for="(category, position) in categories"
-        :key="category"
-        class="compartment"
-        :class="`position-${position}`"
-        :data-position="position"
+        v-for="key in keys"
+        :key="key.position"
+        class="key"
+        :class="`position-${key.position}`"
+        :data-position="key.position"
+        :data-color="key.color ?? ''"
+        :data-figure="key.figure ?? ''"
+        :aria-label="`Caixa ${key.position + 1}`"
         :aria-disabled="!trial"
         type="button"
-        @pointerdown="pointer(position, $event)"
-        @click="keyboardClick(position, $event)"
+        @pointerdown="pointer(key.position, $event)"
+        @click="keyboardClick(key.position, $event)"
       >
-        <span class="swatch" :style="{ backgroundColor: colorAt(position) }" aria-hidden="true"></span>
-        <span class="compartment-label">
-          <component :is="icons[category]" class="compartment-icon" aria-hidden="true" />
-          <span>{{ CATEGORY_LABELS[category] }}</span>
-        </span>
+        <PixelFigure
+          v-if="key.figure"
+          class="drawing"
+          :rows="FIGURES[key.figure]"
+          :color="key.color ? PALETTE[key.color].hex : NEUTRAL_COLOR.hex"
+        />
+        <span v-else-if="key.color" class="patch" :style="{ backgroundColor: PALETTE[key.color].hex }" aria-hidden="true"></span>
       </button>
     </template>
+    <template v-else>
+      <span v-for="position in 4" :key="position" class="slot" :class="`position-${position - 1}`" aria-hidden="true"></span>
+      <button
+        v-if="trial"
+        type="button"
+        class="simple-target"
+        :class="`position-${trial.targetPosition}`"
+        aria-label="Alvo"
+        :data-position="trial.targetPosition"
+        @pointerdown="pointer(trial.targetPosition, $event)"
+        @click="keyboardClick(trial.targetPosition, $event)"
+      ></button>
+    </template>
 
-    <button
-      v-if="simple && trial"
-      type="button"
-      class="simple-target"
-      :class="`position-${trial.targetPosition}`"
-      aria-label="Alvo"
-      :data-position="trial.targetPosition"
-      @pointerdown="pointer(trial.targetPosition, $event)"
-      @click="keyboardClick(trial.targetPosition, $event)"
-    ></button>
-
-    <div class="stimulus">
-      <span v-if="feedback !== null" class="trial-feedback" :class="{ missed: !feedback }" role="status">
-        {{ feedback ? 'Acertou' : 'Tente de novo' }}
-      </span>
-      <component
-        :is="stimulusIcon"
-        v-else-if="stimulusIcon"
-        class="garment"
-        :style="{ color: stimulusColor }"
-        aria-hidden="true"
-      />
-      <span v-else class="fixation" aria-hidden="true">+</span>
+    <div class="middle">
+      <p v-if="rule" class="rule-cue" :class="rule">
+        <span v-if="rule === 'color'" class="cue-dots" aria-hidden="true">
+          <i v-for="color in colors" :key="color" :style="{ backgroundColor: PALETTE[color].hex }"></i>
+        </span>
+        <svg v-else class="cue-pixels" viewBox="0 0 30 20" aria-hidden="true">
+          <rect x="0" y="10.5" width="9" height="9" /><rect x="10.5" y="10.5" width="9" height="9" />
+          <rect x="10.5" y="0" width="9" height="9" /><rect x="21" y="0" width="9" height="9" />
+        </svg>
+        <span>{{ rule === 'color' ? 'COR' : 'FIGURA' }}</span>
+      </p>
+      <div class="sample" :data-color="trial?.sampleColor ?? ''" :data-figure="trial?.sampleFigure ?? ''">
+        <span v-if="feedback !== null" class="trial-feedback" :class="{ missed: !feedback }" role="status">
+          {{ feedback ? 'Acertou' : 'Tente de novo' }}
+        </span>
+        <PixelFigure v-else-if="sampleRows && sampleColor" class="drawing" :rows="sampleRows" :color="sampleColor" />
+        <span v-else-if="sampleColor" class="patch" :style="{ backgroundColor: sampleColor }" aria-hidden="true"></span>
+        <span v-else class="fixation" aria-hidden="true">+</span>
+      </div>
     </div>
   </div>
 </template>
@@ -107,13 +130,11 @@ function keyboardClick(position: number, event: MouseEvent) {
   isolation: isolate;
   position: relative;
   display: grid;
-  grid-template: repeat(2, 1fr) / repeat(2, 1fr);
-  align-items: stretch;
-  gap: clamp(72px, 16vw, 134px) clamp(72px, 18vw, 178px);
+  grid-template-columns: minmax(0, 1fr) clamp(92px, 25%, 170px) minmax(0, 1fr);
+  grid-template-rows: repeat(2, auto);
+  gap: clamp(12px, 3vw, 26px);
   width: min(100%, 680px);
-  min-height: clamp(320px, 54vh, 490px);
-  padding: clamp(16px, 4vw, 40px);
-  overflow: hidden;
+  padding: clamp(12px, 3.2vw, 26px);
   border: 1px solid #cfd7dc;
   border-radius: 24px;
   background: #e4e9ec;
@@ -121,93 +142,107 @@ function keyboardClick(position: number, event: MouseEvent) {
   touch-action: manipulation;
 }
 
-.experiment-backdrop {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-}
-
-.wardrobe .experiment-backdrop {
-  inset: 9px;
-  border: 10px solid #ac8e76;
-  border-radius: 14px;
-  background:
-    linear-gradient(90deg, transparent calc(50% - 3px), #ad9077 calc(50% - 3px) calc(50% + 3px), transparent calc(50% + 3px)),
-    linear-gradient(0deg, transparent calc(50% - 3px), #ad9077 calc(50% - 3px) calc(50% + 3px), transparent calc(50% + 3px)),
-    repeating-linear-gradient(92deg, #e4d4c4, #e4d4c4 16px, #dfcdbb 18px, #e5d5c6 27px);
-}
-
-.compartment {
-  position: relative;
-  display: grid;
-  justify-items: center;
-  align-content: center;
-  gap: 4px;
+.key, .slot {
+  aspect-ratio: 1;
   min-width: 0;
-  min-height: 72px;
-  padding: 5px;
+}
+
+.key {
+  display: grid;
+  place-items: center;
+  padding: 0;
   background: #fafafa;
-  color: #172b38;
   border: 2px solid #9baab3;
   border-radius: 14px;
   box-shadow: 0 3px 0 #2439471e;
-  line-height: 1.12;
-  font-family: inherit;
-  font-weight: 700;
-  font-size: clamp(.85rem, 2.25vw, 1.3rem);
   cursor: pointer;
   touch-action: manipulation;
 }
 
-.compartment:focus-visible, .simple-target:focus-visible {
+.key:focus-visible, .simple-target:focus-visible {
   outline: 3px solid #174986;
   outline-offset: 3px;
 }
 
-.swatch {
-  position: absolute;
-  inset: 0;
-  border-radius: 11px;
-}
-
-.compartment-label {
-  position: relative;
-  display: grid;
-  justify-items: center;
-  gap: 3px;
-  min-width: 68px;
-  padding: 6px 9px;
-  background: #fafafa;
-  border: 1px solid #bdc8cf;
-  border-radius: 8px;
+.drawing {
+  width: 74%;
+  height: 74%;
   pointer-events: none;
 }
 
-.compartment-icon {
-  width: clamp(26px, 5.6vw, 48px);
-  height: clamp(26px, 5.6vw, 48px);
-  color: #203844;
+.patch {
+  width: 62%;
+  aspect-ratio: 1;
+  border-radius: 16%;
+  pointer-events: none;
 }
 
-.stimulus {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: clamp(60px, 13vw, 104px);
-  height: clamp(60px, 13vw, 104px);
+.position-0 { grid-area: 1 / 1; }
+.position-1 { grid-area: 1 / 3; }
+.position-2 { grid-area: 2 / 1; }
+.position-3 { grid-area: 2 / 3; }
+
+.middle {
+  grid-area: 1 / 2 / 3 / 3;
+  display: grid;
+  grid-template-rows: 1fr auto 1fr;
+  justify-items: center;
+  align-items: center;
+  min-width: 0;
+  pointer-events: none;
+}
+
+/* The rule of the trial: a round label for colour, a square one for figure. */
+.rule-cue {
+  grid-row: 1;
+  align-self: start;
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  padding: 7px 12px 6px;
+  border: 2px solid #56616a;
+  border-radius: 999px;
+  background: #fafafa;
+  color: #203844;
+  font-size: clamp(.84rem, 2.5vw, 1.2rem);
+  font-weight: 800;
+  letter-spacing: .06em;
+  line-height: 1;
+  white-space: nowrap;
+  align-content: start;
+}
+
+.rule-cue.figure {
+  border-radius: 7px;
+}
+
+.cue-dots {
+  display: flex;
+  gap: 4px;
+}
+
+.cue-dots i {
+  width: clamp(9px, 2vw, 13px);
+  height: clamp(9px, 2vw, 13px);
+  border-radius: 50%;
+}
+
+.cue-pixels {
+  display: block;
+  width: clamp(26px, 6vw, 38px);
+  height: clamp(17px, 4vw, 25px);
+  fill: #56616a;
+}
+
+.sample {
+  grid-row: 2;
+  width: 100%;
+  aspect-ratio: 1;
   display: grid;
   place-items: center;
-  transform: translate(-50%, -50%);
   background: #fafafa;
   border: 1px solid #bbc7cf;
   border-radius: 18px;
-  pointer-events: none;
-}
-
-.garment {
-  width: 74%;
-  height: 74%;
 }
 
 .fixation {
@@ -215,11 +250,6 @@ function keyboardClick(position: number, event: MouseEvent) {
   font-weight: 600;
   color: #465764;
 }
-
-.position-0 { grid-area: 1 / 1; }
-.position-1 { grid-area: 1 / 2; }
-.position-2 { grid-area: 2 / 1; }
-.position-3 { grid-area: 2 / 2; }
 
 .simple-target {
   place-self: center;
@@ -233,14 +263,16 @@ function keyboardClick(position: number, event: MouseEvent) {
 }
 
 .trial-feedback {
-  width: max-content;
-  max-width: 172px;
-  padding: 10px 12px;
+  max-width: 94%;
+  padding: 8px 6px;
   border: 2px solid #39774c;
   border-radius: 10px;
   background: #edf6eb;
   color: #265036;
+  font-size: clamp(.8rem, 2.3vw, 1rem);
   font-weight: 800;
+  line-height: 1.15;
+  text-align: center;
 }
 
 .trial-feedback.missed {
@@ -251,13 +283,7 @@ function keyboardClick(position: number, event: MouseEvent) {
 
 @media (max-width: 490px) {
   .experiment {
-    gap: 70px 62px;
     border-radius: 14px;
-  }
-
-  .wardrobe .experiment-backdrop {
-    inset: 5px;
-    border-width: 6px;
   }
 }
 </style>

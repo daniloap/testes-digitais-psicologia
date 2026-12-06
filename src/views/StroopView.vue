@@ -7,10 +7,11 @@ import {
   MIN_PRIMARY_CORRECT_PER_CONDITION,
   PALETTE,
   PROTOCOL_VERSION,
+  SWITCHING_TRAINING_CRITERION,
   TRAINING_CRITERION,
   type ColorId,
   type Condition,
-  type Scenario,
+  type ConditionSummary,
   type SessionKind,
 } from '@/utils/stroopResearch'
 import { clearBackup, readBackup, writeBackup } from '@/utils/stroopResearchBackup'
@@ -25,7 +26,7 @@ import { useStroopResearch } from '@/utils/useStroopResearch'
 
 const {
   step, plan, session, blockIndex, trialIndex, repeatingTraining, block, activeTrial,
-  feedback, pauseReason, finishedStatus, recordedCount, summary,
+  feedback, pauseReason, finishedStatus, recordedCount, summary, cueRule,
   colorItems, colorResult, colorAttempt, backupFailed,
   startSession, startColorCheck, finishColorCheck, continueAfterColorCheck,
   startBlock, pause, resume, respond, miss, finishSession, markExported, reset,
@@ -46,10 +47,6 @@ const recoveredSavedAt = ref('')
 const recoveredExported = ref(false)
 const recoveryStatus = ref('')
 
-const scenarioNames: Record<Scenario, string> = {
-  wardrobe: 'Guarda-roupa',
-  neutral: 'Cenário neutro',
-}
 const pauses = {
   visibility: 'A página deixou de ficar visível.',
   blur: 'A janela perdeu o foco.',
@@ -63,23 +60,39 @@ const reviewTitles = {
   'training-failed': 'Critério de treino não atingido',
 }
 const sectionTitle = computed(() => {
-  switch (block.value?.kind) {
+  const current = block.value
+  if (!current) return ''
+  const sameAs = current.rule === 'color' ? 'mesma cor' : 'mesma figura'
+  switch (current.kind) {
     case 'simple': return 'Toque no alvo'
-    case 'baseline': return 'Identifique a peça'
-    case 'training': return repeatingTraining.value ? 'Repita o treino' : 'Treino'
-    case 'scored': return 'Classifique as peças'
+    case 'baseline': return current.rule === 'color' ? 'Só as cores' : 'Só as figuras'
+    case 'training': return `${repeatingTraining.value ? 'Repita o treino' : 'Treino'}: ${sameAs}`
+    case 'scored': return `Toque na ${sameAs}`
+    case 'switching-training': return repeatingTraining.value ? 'Repita o treino da alternância' : 'Treino da alternância'
+    case 'switching': return 'Alternância entre cor e figura'
     default: return ''
   }
 })
 const instruction = computed(() => {
-  if (block.value?.kind === 'simple') {
+  const current = block.value
+  if (!current) return ''
+  if (current.kind === 'simple') {
     return 'Quando aparecer um círculo, toque nele uma vez. O círculo pode aparecer em diferentes posições.'
   }
-  if (block.value?.kind === 'baseline') {
-    return 'Observe a peça no centro. Toque uma vez no compartimento que tem a mesma peça.'
+  if (current.kind === 'baseline') {
+    return current.rule === 'color'
+      ? 'As quatro caixas têm cores. Quando aparecer um quadrado colorido no centro, toque uma vez na caixa da mesma cor.'
+      : 'As quatro caixas têm figuras. Quando aparecer uma figura no centro, toque uma vez na caixa que tem a mesma figura.'
   }
-  return 'Observe a peça no centro. Toque uma vez no compartimento que tem a mesma peça. Ignore a cor.'
+  if (current.rule === 'color') {
+    return 'Cada caixa tem uma figura colorida. Toque uma vez na caixa que tem a mesma cor da figura do centro. O desenho não importa.'
+  }
+  if (current.rule === 'figure') {
+    return 'Cada caixa tem uma figura colorida. Toque uma vez na caixa que tem o mesmo desenho da figura do centro. A cor não importa.'
+  }
+  return 'A regra muda a cada duas figuras. O aviso acima do centro mostra a regra da vez. Em COR, toque na caixa da mesma cor. Em FIGURA, toque na caixa do mesmo desenho.'
 })
+const givesFeedback = computed(() => block.value?.kind === 'training' || block.value?.kind === 'switching-training')
 const confirmations = computed(() => step.value === 'review' && !saved.value)
 const stepsTotal = computed(() => plan.value?.blocks.length ?? 0)
 const colorConfusions = computed(() =>
@@ -89,42 +102,57 @@ const colorConfusions = computed(() =>
 )
 
 const conditionNames: Record<Condition, string> = {
-  simple: 'Alvo simples',
-  achromatic: 'Peça sem cor',
-  congruent: 'Congruente',
-  incongruent: 'Incongruente',
-  neutral: 'Neutra',
+  simple: 'alvo simples',
+  univalent: 'uma dimensão',
+  congruent: 'congruente',
+  incongruent: 'incongruente',
+  neutral: 'neutra',
 }
-const kindOrder = ['simple', 'baseline', 'training', 'scored']
 const conditionOrder = Object.keys(conditionNames)
+
+function rowLabel(entry: ConditionSummary): string {
+  const rule = entry.rule === 'color' ? 'cor' : 'figura'
+  const condition = entry.condition ? conditionNames[entry.condition] : ''
+  switch (entry.kind) {
+    case 'simple': return 'Alvo simples'
+    case 'baseline': return entry.rule === 'color' ? 'Só cores' : 'Só figuras'
+    case 'training': return `Treino da ${rule}: ${condition}`
+    case 'scored': return `Regra da ${rule}: ${condition}`
+    case 'switching-training': return 'Treino da alternância'
+    default: return entry.transition === 'switch' ? 'Alternância: troca de regra' : 'Alternância: regra repetida'
+  }
+}
+
+// Rows in the order of the session, then congruent, incongruent and neutral.
 const qualityRows = computed(() => {
-  const scenarios: Array<Scenario | null> = plan.value?.scenarioOrder ?? []
+  const blocks = plan.value?.blocks ?? []
+  const place = (entry: ConditionSummary) =>
+    blocks.findIndex((item) => item.kind === entry.kind && (entry.rule === null || item.rule === entry.rule))
   return [...(summary.value?.byCondition ?? [])]
     .sort((first, second) =>
-      kindOrder.indexOf(first.kind) - kindOrder.indexOf(second.kind) ||
-      scenarios.indexOf(first.scenario) - scenarios.indexOf(second.scenario) ||
-      conditionOrder.indexOf(first.condition) - conditionOrder.indexOf(second.condition),
+      place(first) - place(second) ||
+      conditionOrder.indexOf(first.condition ?? '') - conditionOrder.indexOf(second.condition ?? '') ||
+      (first.transition ?? '').localeCompare(second.transition ?? ''),
     )
-    .map((entry) => {
-      const condition = conditionNames[entry.condition]
-      let label = condition
-      if (entry.kind === 'training') label = `Treino: ${condition.toLowerCase()}`
-      if (entry.kind === 'scored' && entry.scenario) {
-        label = `${scenarioNames[entry.scenario]}: ${condition.toLowerCase()}`
-      }
-      return {
-        key: `${entry.kind}/${entry.scenario}/${entry.condition}`,
-        label,
-        eligible: entry.eligibleCount,
-        correct: entry.correctCount,
-        colorErrors: entry.colorErrorCount,
-        otherErrors: entry.otherErrorCount,
-        omissions: entry.omissionCount,
-        excluded: entry.anticipationCount + entry.invalidCount,
-        medianRt: entry.medianRtMs,
-      }
-    })
+    .map((entry) => ({
+      key: `${entry.kind}/${entry.rule}/${entry.condition}/${entry.transition}`,
+      label: rowLabel(entry),
+      eligible: entry.eligibleCount,
+      correct: entry.correctCount,
+      distractorErrors: entry.distractorErrorCount,
+      otherErrors: entry.otherErrorCount,
+      omissions: entry.omissionCount,
+      excluded: entry.anticipationCount + entry.invalidCount,
+      medianRt: entry.medianRtMs,
+    }))
 })
+const switchingSkipped = computed(() =>
+  step.value === 'review' && Boolean(session.value?.events.some((event) => event.type === 'switching-skipped')),
+)
+
+function percent(value: number | null | undefined) {
+  return value == null ? 'Indisponível' : formatNumber(value, 1) + '%'
+}
 
 watch(step, async (value) => {
   if (value === 'stimuli' || value === 'colors') return
@@ -288,15 +316,15 @@ onBeforeRouteLeave(() => {
       <div class="setup-intro">
         <p class="kicker">Protocolo de pesquisa</p>
         <h1 id="research-title" ref="panelHeading" tabindex="-1">Controle de interferência</h1>
-        <p class="intro-text">Tarefa de classificação de roupas para aplicação presencial em tablet.</p>
+        <p class="intro-text">Tarefa de interferência entre cor e figura, para aplicação presencial em tablet.</p>
 
         <dl class="session-facts">
-          <div><dt>Sessão inicial</dt><dd>Guarda-roupa e cenário neutro</dd></div>
-          <div><dt>Reteste</dt><dd>Guarda-roupa, com lista alternada</dd></div>
+          <div><dt>Sessão inicial</dt><dd>Cores, figuras, regra da cor, regra da figura e alternância</dd></div>
+          <div><dt>Reteste</dt><dd>Mesma estrutura, com lista alternada</dd></div>
         </dl>
         <details>
           <summary>Preparação do equipamento</summary>
-          <p>Use o tablet calibrado, com a orientação, o brilho e o navegador definidos no protocolo. A sessão começa com uma verificação das cinco cores, e o resultado fica registrado.</p>
+          <p>Use o tablet calibrado, com a orientação, o brilho e o navegador definidos no protocolo. A sessão começa com uma verificação das quatro cores, e o resultado fica registrado.</p>
           <ul class="palette" aria-label="Cores da tarefa">
             <li v-for="(color, id) in PALETTE" :key="id">
               <span :style="{ backgroundColor: color.hex }" aria-hidden="true"></span>{{ color.label }}
@@ -354,7 +382,7 @@ onBeforeRouteLeave(() => {
       <section v-else-if="step === 'colors-intro'" class="sheet message-panel" aria-labelledby="colors-title">
         <p class="kicker">Preparação</p>
         <h1 id="colors-title" ref="panelHeading" tabindex="-1">Verificação das cores</h1>
-        <p>Antes da tarefa, a pessoa compara as cinco cores usadas nos compartimentos.</p>
+        <p>Antes da tarefa, a pessoa compara as quatro cores usadas nas caixas.</p>
         <p>Toque no quadro de baixo que tem a mesma cor do quadro de cima. Não há limite de tempo.</p>
         <div class="actions">
           <button type="button" class="action primary" @click="startColorCheck">Iniciar verificação</button>
@@ -395,12 +423,12 @@ onBeforeRouteLeave(() => {
         <h1 id="block-title" ref="panelHeading" tabindex="-1">{{ sectionTitle }}</h1>
         <p v-if="repeatingTraining">O treino pode ser repetido uma vez. Leia novamente a instrução.</p>
         <p>{{ instruction }}</p>
-        <p v-if="block.kind === 'training'">Nesta etapa, a tela informa se a resposta está correta.</p>
+        <p v-if="givesFeedback">Nesta etapa, a tela informa se a resposta está correta.</p>
         <div class="actions">
           <button type="button" class="action primary" @click="startBlock">Iniciar etapa</button>
           <button type="button" class="action ghost" @click="askToStop">Encerrar sessão</button>
         </div>
-        <p class="stage-note">{{ block.scenario ? scenarioNames[block.scenario] + ' · ' : '' }}Lista {{ plan.list }}</p>
+        <p class="stage-note">Lista {{ plan.list }}</p>
       </section>
 
       <section v-else-if="step === 'paused'" class="sheet message-panel" aria-labelledby="pause-title">
@@ -421,7 +449,7 @@ onBeforeRouteLeave(() => {
           </div>
           <span class="trial-counter" aria-label="Progresso">{{ Math.min(trialIndex, block.trials.length) }} / {{ block.trials.length }}</span>
         </div>
-        <StroopTest :block="block" :categories="plan.categoryByPosition" :trial="activeTrial" :feedback="feedback" @response="respond" @miss="miss" />
+        <StroopTest :block="block" :colors="plan.colorByPosition" :figures="plan.figureByPosition" :trial="activeTrial" :rule="cueRule" :feedback="feedback" @response="respond" @miss="miss" />
         <div class="task-footer">
           <p>{{ instruction }}</p>
           <button type="button" class="action ghost" @click="pause('interrupted')">Pausar</button>
@@ -434,14 +462,16 @@ onBeforeRouteLeave(() => {
       <h1 id="review-title" ref="panelHeading" tabindex="-1">{{ reviewTitles[finishedStatus] }}</h1>
       <p class="intro-text">{{ plan.participantCode }} · {{ plan.sessionKind === 'initial' ? 'Sessão inicial' : 'Reteste' }} · Lista {{ plan.list }}</p>
       <p v-if="session.mode === 'demo'" class="stage-note">Sessão de demonstração. Arquive separadamente dos dados de pesquisa.</p>
-      <p v-if="finishedStatus === 'training-failed'">A pessoa não atingiu {{ TRAINING_CRITERION }} acertos em oito tentativas após a repetição permitida. As etapas pontuadas ficaram indisponíveis.</p>
+      <p v-if="finishedStatus === 'training-failed'">A pessoa não atingiu {{ TRAINING_CRITERION }} acertos em oito tentativas após a repetição permitida. As etapas seguintes não foram aplicadas.</p>
+      <p v-if="switchingSkipped">A etapa de alternância não foi aplicada: o treino ficou abaixo de {{ SWITCHING_TRAINING_CRITERION }} acertos em oito tentativas após a repetição permitida.</p>
 
       <dl class="review-metrics">
         <div><dt>Tentativas registradas</dt><dd>{{ recordedCount }}</dd></div>
-        <div><dt>Custo de interferência</dt><dd>{{ summary?.primary.percentChange == null ? 'Indisponível' : formatNumber(summary.primary.percentChange, 1) + '%' }}</dd></div>
-        <div><dt>Acertos válidos no guarda-roupa</dt><dd>{{ summary?.primary.congruentCorrect ?? 0 }} congruentes · {{ summary?.primary.incongruentCorrect ?? 0 }} incongruentes</dd></div>
+        <div><dt>Interferência na regra da cor</dt><dd>{{ percent(summary?.interference.color.percentChange) }}</dd></div>
+        <div><dt>Interferência na regra da figura</dt><dd>{{ percent(summary?.interference.figure.percentChange) }}</dd></div>
+        <div><dt>Custo da troca de regra</dt><dd>{{ percent(summary?.switching?.percentChange) }}</dd></div>
       </dl>
-      <p class="stage-note">O custo exige pelo menos {{ MIN_PRIMARY_CORRECT_PER_CONDITION }} acertos válidos em cada uma dessas duas condições. Os registros individuais servem à análise de pesquisa.</p>
+      <p class="stage-note">Cada valor é o aumento percentual da latência mediana dos acertos: tentativas incongruentes frente às congruentes, em cada regra, e primeira frente à segunda tentativa de cada par, na alternância. O cálculo exige pelo menos {{ MIN_PRIMARY_CORRECT_PER_CONDITION }} acertos válidos em cada lado da comparação. Os registros individuais servem à análise de pesquisa.</p>
       <p v-if="session.colorCheck" class="stage-note">Verificação das cores: {{ session.colorCheck.correct }} de {{ session.colorCheck.total }} comparações corretas{{ session.colorCheck.attempts > 1 ? `, em ${session.colorCheck.attempts} verificações` : '' }}{{ session.colorCheck.overridden ? '. Aplicação mantida pelo avaliador após trocas de cor' : '' }}.</p>
 
       <details v-if="qualityRows.length" class="quality">
@@ -454,7 +484,7 @@ onBeforeRouteLeave(() => {
                 <th scope="col">Condição</th>
                 <th scope="col">Válidas</th>
                 <th scope="col">Acertos</th>
-                <th scope="col">Erros de cor</th>
+                <th scope="col">Erros pelo distrator</th>
                 <th scope="col">Outros erros</th>
                 <th scope="col">Omissões</th>
                 <th scope="col">Excluídas</th>
@@ -466,7 +496,7 @@ onBeforeRouteLeave(() => {
                 <th scope="row">{{ row.label }}</th>
                 <td>{{ row.eligible }}</td>
                 <td>{{ row.correct }}</td>
-                <td>{{ row.colorErrors }}</td>
+                <td>{{ row.distractorErrors }}</td>
                 <td>{{ row.otherErrors }}</td>
                 <td>{{ row.omissions }}</td>
                 <td>{{ row.excluded }}</td>
@@ -668,7 +698,7 @@ details p { margin: 8px 0; }
 .quality thead th { color: var(--muted); font-size: .78rem; font-weight: 700; line-height: 1.25; vertical-align: bottom; }
 .quality tbody th { font-weight: 600; }
 .review > p:not(.kicker) { margin-bottom: 12px; }
-.review-metrics { display: grid; grid-template-columns: .85fr .85fr 1.25fr; gap: 10px; margin-top: 26px; }
+.review-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 26px; }
 .review-metrics div { border: 1px solid var(--stroke); border-radius: 11px; padding: 16px; background: var(--base); }
 .review-metrics dt { color: var(--muted); font-size: .9rem; line-height: 1.35; margin-bottom: 7px; }
 .review-metrics dd { font-size: clamp(1rem, 2.5vw, 1.45rem); line-height: 1.2; font-weight: 750; }

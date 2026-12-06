@@ -1,8 +1,8 @@
 import type {
-  Category, ColorCheckResponse, ColorCheckResult, Scenario, SessionPlan, TrialRecord,
+  ColorCheckResponse, ColorCheckResult, ColorId, KeyFigure, Rule, SessionPlan, TrialRecord,
 } from './stroopResearch'
 
-export const RESEARCH_SCHEMA_VERSION = 2
+export const RESEARCH_SCHEMA_VERSION = 3
 
 export type ResearchMode = 'research' | 'demo'
 
@@ -71,8 +71,9 @@ export interface ResearchSession {
   sessionKind: SessionPlan['sessionKind']
   list: SessionPlan['list']
   seed: number
-  categoryByPosition: Category[]
-  scenarioOrder: Scenario[]
+  colorByPosition: ColorId[]
+  figureByPosition: KeyFigure[]
+  ruleOrder: Rule[]
   version: string
   device: ResearchDevice | null
   colorCheck: ResearchColorCheck | null
@@ -88,7 +89,7 @@ export interface CreateResearchSessionInput {
   plan: Pick<
     SessionPlan,
     'participantCode' | 'allocationNumber' | 'sessionKind' | 'list' | 'seed' |
-    'categoryByPosition' | 'scenarioOrder'
+    'colorByPosition' | 'figureByPosition' | 'ruleOrder'
   >
   version: string
   mode?: ResearchMode
@@ -159,8 +160,9 @@ export function createResearchSession(input: CreateResearchSessionInput): Resear
     sessionKind: plan.sessionKind,
     list: plan.list,
     seed: plan.seed,
-    categoryByPosition: [...plan.categoryByPosition],
-    scenarioOrder: [...plan.scenarioOrder],
+    colorByPosition: [...plan.colorByPosition],
+    figureByPosition: [...plan.figureByPosition],
+    ruleOrder: [...plan.ruleOrder],
     version,
     device: device ? { ...device } : null,
     colorCheck: null,
@@ -189,7 +191,6 @@ export function appendResearchTrial(
   }
   session.recordedTrials.push({
     ...result,
-    colorsByPosition: [...result.colorsByPosition],
     technicalFlags: [...result.technicalFlags],
     sequence: nextSequence(session),
     committedAtMs: timing.committedAtMs ?? performance.now(),
@@ -310,8 +311,10 @@ function sessionFields(session: ResearchSession) {
     status: session.status,
     list: session.list,
     seed: session.seed,
-    scenario_order: session.scenarioOrder.join('|'),
-    category_by_position: session.categoryByPosition.join('|'),
+    // Optional chaining keeps the export working for a backup written by an older version.
+    rule_order: session.ruleOrder?.join('|'),
+    color_by_position: session.colorByPosition?.join('|'),
+    figure_by_position: session.figureByPosition?.join('|'),
     started_at_utc: session.startedAtUtc,
     ended_at_utc: session.endedAtUtc,
     time_origin_utc_ms: session.timeOriginUtcMs,
@@ -330,13 +333,13 @@ function sessionFields(session: ResearchSession) {
     color_check_total: session.colorCheck?.total,
     color_check_attempts: session.colorCheck?.attempts,
     color_check_overridden: session.colorCheck?.overridden,
-    color_check_confusions: session.colorCheck?.confusions.join('|'),
+    color_check_confusions: session.colorCheck?.confusions?.join('|'),
   }
 }
 
 const recordFields = [
-  'row_type', 'sequence', 'trial_id', 'block_id', 'trial_index', 'trial_kind', 'scenario',
-  'condition', 'category', 'stimulus_color', 'colors_by_position', 'target_position',
+  'row_type', 'sequence', 'trial_id', 'block_id', 'trial_index', 'trial_kind', 'rule',
+  'condition', 'transition', 'sample_color', 'sample_figure', 'target_position',
   'distractor_position', 'response_position', 'correct', 'outcome', 'omission',
   'eligible_for_accuracy', 'eligible_for_latency', 'technical_flags',
   'onset_ms', 'response_ms', 'latency_ms', 'frame_delay_ms', 'committed_at_ms', 'pointer_type',
@@ -354,11 +357,11 @@ function csvTrial(record: ResearchRecordedTrial): CsvRecord {
     block_id: record.blockId,
     trial_index: record.index,
     trial_kind: record.kind,
-    scenario: record.scenario,
+    rule: record.rule,
     condition: record.condition,
-    category: record.category,
-    stimulus_color: record.stimulusColor,
-    colors_by_position: record.colorsByPosition.join('|'),
+    transition: record.transition,
+    sample_color: record.sampleColor,
+    sample_figure: record.sampleFigure,
     target_position: record.targetPosition,
     distractor_position: record.distractorPosition,
     response_position: record.responsePosition,
@@ -367,7 +370,7 @@ function csvTrial(record: ResearchRecordedTrial): CsvRecord {
     omission: record.outcome === 'omission',
     eligible_for_accuracy: record.eligibleForAccuracy,
     eligible_for_latency: record.eligibleForLatency,
-    technical_flags: record.technicalFlags.join('|'),
+    technical_flags: record.technicalFlags?.join('|'),
     onset_ms: record.onsetMs,
     response_ms: record.responseMs,
     latency_ms: record.latencyMs,

@@ -1,27 +1,33 @@
-export const PROTOCOL_VERSION = '1.1.0-pilot'
+export const PROTOCOL_VERSION = '2.0.0-pilot'
 
-export const CATEGORIES = ['blusa', 'calca', 'meias', 'tenis'] as const
-export type Category = (typeof CATEGORIES)[number]
-
-export const CATEGORY_LABELS: Record<Category, string> = {
-  blusa: 'Blusa',
-  calca: 'Calça',
-  meias: 'Meias',
-  tenis: 'Tênis',
-}
-
-// Approximate equal luminance in sRGB (CIELAB L* 57, D65). Verify on the study tablet.
-// Equal luminance leaves hue as the only cue: under simulated red-green or blue-yellow
-// colour vision deficiency some pairs become nearly identical, so every session starts
-// with the colour check below and its result is stored with the records.
+// Colours of the response keys, with approximately equal luminance in sRGB (CIELAB L* 57,
+// D65). Verify on the study tablet. Colour is a response dimension in this task, so every
+// session starts with the colour check below and its result is stored with the records.
 export const PALETTE = {
   amber: { label: 'Dourado', hex: '#B0803D' },
   blue: { label: 'Azul', hex: '#2C8FD5' },
   green: { label: 'Verde', hex: '#50985B' },
-  purple: { label: 'Roxo', hex: '#947CC8' },
   red: { label: 'Vermelho', hex: '#D06A6C' },
 } as const
 export type ColorId = keyof typeof PALETTE
+
+// Achromatic colour of the same lightness, shown where the colour must point to no key.
+export const NEUTRAL_COLOR = { label: 'Cinza', hex: '#898989' } as const
+
+// Nonsense figures on a 5 x 5 pixel grid: one connected piece of 12 pixels, without holes
+// or symmetry, chosen to look unlike each other at a glance. f1 to f4 belong to the
+// response keys; f0 belongs to no key and carries the colour in neutral trials.
+export const FIGURES = {
+  f0: ['01000', '11000', '10000', '10111', '11110'],
+  f1: ['11000', '11100', '00111', '01100', '01100'],
+  f2: ['10000', '10110', '11110', '00011', '00011'],
+  f3: ['00001', '00011', '11010', '11110', '00110'],
+  f4: ['00111', '00111', '00110', '01100', '11000'],
+} as const
+export type FigureId = keyof typeof FIGURES
+export const KEY_FIGURES = ['f1', 'f2', 'f3', 'f4'] as const
+export type KeyFigure = (typeof KEY_FIGURES)[number]
+export const NEUTRAL_FIGURE: FigureId = 'f0'
 
 export const TIMING = {
   anticipationMs: 150,
@@ -31,14 +37,23 @@ export const TIMING = {
 } as const
 
 export const TRAINING_CRITERION = 7
+export const SWITCHING_TRAINING_CRITERION = 6
 export const MIN_PRIMARY_CORRECT_PER_CONDITION = 16
+export const MIN_NEUTRAL_CORRECT = 8
 export const COLOR_CHECK_REPETITIONS = 2
+export const SWITCHING_TRIALS = 48
+export const SWITCHING_TRAINING_TRIALS = 8
 
-export type Scenario = 'wardrobe' | 'neutral'
-export type Condition = 'congruent' | 'incongruent' | 'neutral' | 'achromatic' | 'simple'
+// The rule names the stimulus dimension that selects the key; the other one is ignored.
+export type Rule = 'color' | 'figure'
+export type Condition = 'congruent' | 'incongruent' | 'neutral' | 'univalent' | 'simple'
+export type Transition = 'start' | 'repeat' | 'switch'
 export type ParallelList = 'A' | 'B'
 export type SessionKind = 'initial' | 'retest'
-export type BlockKind = 'simple' | 'baseline' | 'training' | 'scored'
+export type BlockKind = 'simple' | 'baseline' | 'training' | 'scored' | 'switching-training' | 'switching'
+export type KeyDisplay = 'none' | 'color' | 'figure' | 'both'
+export type SampleColor = ColorId | 'gray'
+export type SampleFigure = FigureId | 'patch'
 export type TechnicalFlag =
   | 'visibility'
   | 'blur'
@@ -50,15 +65,14 @@ export type TechnicalFlag =
   | 'clock'
   | 'fullscreen'
 
-type PositionColors = [ColorId | null, ColorId | null, ColorId | null, ColorId | null]
-
 interface TrialDesign {
+  rule: Rule | null
   condition: Condition
-  category: Category | null
-  stimulusColor: ColorId | null
+  transition: Transition | null
+  sampleColor: SampleColor | null
+  sampleFigure: SampleFigure | null
   targetPosition: number
   distractorPosition: number | null
-  colorsByPosition: PositionColors
 }
 
 export interface Trial extends TrialDesign {
@@ -66,14 +80,15 @@ export interface Trial extends TrialDesign {
   blockId: string
   index: number
   kind: BlockKind
-  scenario: Scenario | null
 }
 
 export interface Block {
   id: string
   kind: BlockKind
-  scenario: Scenario | null
+  rule: Rule | 'mixed' | null
+  keys: KeyDisplay
   trials: Trial[]
+  retry?: Block
 }
 
 export interface SessionPlan {
@@ -82,10 +97,10 @@ export interface SessionPlan {
   sessionKind: SessionKind
   list: ParallelList
   seed: number
-  categoryByPosition: Category[]
-  scenarioOrder: Scenario[]
+  colorByPosition: ColorId[]
+  figureByPosition: KeyFigure[]
+  ruleOrder: Rule[]
   blocks: Block[]
-  repeatTraining: Block
 }
 
 export interface TrialInput {
@@ -95,7 +110,13 @@ export interface TrialInput {
   technicalFlags?: TechnicalFlag[]
 }
 
-export type TrialOutcome = 'correct' | 'color-error' | 'other-error' | 'omission' | 'anticipation' | 'invalid'
+export type TrialOutcome =
+  | 'correct'
+  | 'distractor-error'
+  | 'other-error'
+  | 'omission'
+  | 'anticipation'
+  | 'invalid'
 
 export interface TrialRecord extends Trial {
   responsePosition: number | null
@@ -127,14 +148,16 @@ export interface ColorCheckResult {
   confusions: string[]
 }
 
+// One row of the summary. A null rule, condition or transition means "pooled".
 export interface ConditionSummary {
   kind: BlockKind
-  scenario: Scenario | null
-  condition: Condition
+  rule: Rule | null
+  condition: Condition | null
+  transition: Transition | null
   recordedCount: number
   eligibleCount: number
   correctCount: number
-  colorErrorCount: number
+  distractorErrorCount: number
   otherErrorCount: number
   omissionCount: number
   anticipationCount: number
@@ -145,24 +168,44 @@ export interface ConditionSummary {
   medianAbsoluteDeviationMs: number | null
 }
 
+export interface InterferenceSummary {
+  deltaLogRt: number | null
+  percentChange: number | null
+  absoluteDifferenceMs: number | null
+  interferenceVsNeutralLogRt: number | null
+  facilitationLogRt: number | null
+  congruentCorrect: number
+  incongruentCorrect: number
+  neutralCorrect: number
+  distractorErrors: number
+}
+
+export interface SwitchingSummary {
+  switchCostLogRt: number | null
+  percentChange: number | null
+  mixingCostLogRt: number | null
+  switchCorrect: number
+  repeatCorrect: number
+}
+
 export interface SessionSummary {
-  primary: {
-    deltaLogRt: number | null
-    percentChange: number | null
-    absoluteDifferenceMs: number | null
-    congruentCorrect: number
-    incongruentCorrect: number
-  }
+  interference: Record<Rule, InterferenceSummary>
+  switching: SwitchingSummary | null
   byCondition: ConditionSummary[]
   totalRecordedTrials: number
 }
 
 const POSITIONS = [0, 1, 2, 3] as const
 const COLORS = Object.keys(PALETTE) as ColorId[]
-const NO_COLORS: PositionColors = [null, null, null, null]
-const COLOR_CONDITIONS: Condition[] = ['congruent', 'incongruent', 'neutral']
+export const RULES: Rule[] = ['color', 'figure']
+const BIVALENT_CONDITIONS: Condition[] = ['congruent', 'incongruent', 'neutral']
 
 type Random = () => number
+
+interface Keys {
+  colors: readonly ColorId[]
+  figures: readonly KeyFigure[]
+}
 
 function hash(text: string): number {
   let seed = 2166136261
@@ -200,104 +243,93 @@ function permutations<T>(values: readonly T[]): T[][] {
   })
 }
 
-const CATEGORY_ASSIGNMENTS = shuffle(
-  permutations(CATEGORIES),
-  seededRandom(hash(`${PROTOCOL_VERSION}/allocation`)),
-)
+// Counterbalancing of the keys. In each cycle of 24 arrangements every figure and every
+// colour takes every position 6 times, and every figure shares a key with every colour
+// 6 times. The search pairs each order of the figures with one figure-to-colour pairing
+// so that the resulting orders of the colours are also all different.
+function balancedKeyAssignments(random: Random): Keys[] {
+  const figureOrders = shuffle(permutations(POSITIONS), random)
+  const pairings = shuffle(permutations(POSITIONS), random)
+  const usedPairings = new Set<string>()
+  const usedColorOrders = new Set<string>()
+  const colorOrders: number[][] = []
 
-interface ColorDesign {
-  condition: Condition
-  targetPosition: number
-  distractorPosition: number | null
-  stimulusColor: ColorId
+  function place(index: number): boolean {
+    const figures = figureOrders[index]
+    if (!figures) return true
+    for (const pairing of pairings) {
+      const colors = figures.map((figure) => pairing[figure]!)
+      const pairingKey = pairing.join('')
+      const colorKey = colors.join('')
+      if (usedPairings.has(pairingKey) || usedColorOrders.has(colorKey)) continue
+      usedPairings.add(pairingKey)
+      usedColorOrders.add(colorKey)
+      colorOrders[index] = colors
+      if (place(index + 1)) return true
+      usedPairings.delete(pairingKey)
+      usedColorOrders.delete(colorKey)
+    }
+    return false
+  }
+
+  if (!place(0)) throw new Error('Não foi possível balancear as caixas de resposta.')
+  return figureOrders.map((figures, index) => ({
+    figures: figures.map((figure) => KEY_FIGURES[figure]!),
+    colors: colorOrders[index]!.map((color) => COLORS[color]!),
+  }))
 }
 
-function paintBlock(
-  designs: ColorDesign[],
-  categories: Category[],
-  colorOrder: ColorId[],
-  random: Random,
-): TrialDesign[] {
-  const colorUse = POSITIONS.map(() => Object.fromEntries(COLORS.map((color) => [color, 0])) as Record<ColorId, number>)
-  const omittedUse = Object.fromEntries(COLORS.map((color) => [color, 0])) as Record<ColorId, number>
+const KEY_ASSIGNMENTS = balancedKeyAssignments(seededRandom(hash(`${PROTOCOL_VERSION}/keys`)))
 
-  return shuffle(designs, random).map((design) => {
-    const { stimulusColor, targetPosition, distractorPosition } = design
-    const otherColors = colorOrder.filter((color) => color !== stimulusColor)
-    // The stimulus color is the missing color in neutral trials, and is present at
-    // the unique congruent/competitor response location in every other trial.
-    const omittedColor =
-      distractorPosition === null
-        ? stimulusColor
-        : shuffle(otherColors, random).reduce((least, color) =>
-            omittedUse[color] < omittedUse[least] ? color : least,
-          )
-    omittedUse[omittedColor]++
-
-    const availableColors = colorOrder.filter(
-      (color) => color !== omittedColor && (distractorPosition === null || color !== stimulusColor),
-    )
-    const colorsByPosition: PositionColors = [...NO_COLORS]
-    if (distractorPosition !== null) {
-      colorsByPosition[distractorPosition] = stimulusColor
-      colorUse[distractorPosition]![stimulusColor]++
-    }
-    for (const position of shuffle(POSITIONS, random)) {
-      if (position === distractorPosition) continue
-      const usage = colorUse[position]!
-      const color = shuffle(availableColors, random).reduce((least, candidate) =>
-        usage[candidate] < usage[least] ? candidate : least,
-      )
-      colorsByPosition[position] = color
-      usage[color]++
-      availableColors.splice(availableColors.indexOf(color), 1)
-    }
-
-    return { ...design, category: categories[targetPosition]!, colorsByPosition }
-  })
+// A stimulus with both dimensions. Under the colour rule the colour belongs to the target
+// key and the figure belongs to the same key (congruent), to another key (incongruent) or
+// to no key (neutral, f0). Under the figure rule the roles are exchanged, and the neutral
+// colour is grey.
+function bivalent(
+  rule: Rule,
+  condition: 'congruent' | 'incongruent' | 'neutral',
+  target: number,
+  distractor: number | null,
+  keys: Keys,
+): TrialDesign {
+  const ignored = condition === 'incongruent' && distractor !== null ? distractor : target
+  const neutral = condition === 'neutral'
+  return {
+    rule,
+    condition,
+    transition: null,
+    sampleColor: rule === 'color' ? keys.colors[target]! : neutral ? 'gray' : keys.colors[ignored]!,
+    sampleFigure: rule === 'figure' ? keys.figures[target]! : neutral ? NEUTRAL_FIGURE : keys.figures[ignored]!,
+    targetPosition: target,
+    distractorPosition: condition === 'incongruent' ? distractor : null,
+  }
 }
 
-function scoredMatrix(categories: Category[], random: Random): TrialDesign[][] {
-  const colorOrder = shuffle(COLORS, random)
-  const doubleNeutralPositions = shuffle(POSITIONS, random)
+// Two blocks of 30 trials for one rule. Each block has 12 congruent trials (every target
+// 3 times), 12 incongruent trials (every ordered pair of target and distractor once) and
+// 6 neutral trials; over the two blocks every target is neutral 3 times.
+function scoredMatrix(rule: Rule, keys: Keys, random: Random): TrialDesign[][] {
+  const extraNeutral = shuffle(POSITIONS, random)
   return [0, 1].map((half) => {
-    const designs: ColorDesign[] = []
-    for (const targetPosition of POSITIONS) {
+    const designs: TrialDesign[] = []
+    for (const target of POSITIONS) {
       for (let rank = 0; rank < 3; rank++) {
-        const stimulusColor = colorOrder[(targetPosition + rank + half * 3) % COLORS.length]!
-        designs.push({
-          condition: 'congruent',
-          targetPosition,
-          distractorPosition: targetPosition,
-          stimulusColor,
-        })
-        designs.push({
-          condition: 'incongruent',
-          targetPosition,
-          distractorPosition: (targetPosition + rank + 1) % POSITIONS.length,
-          stimulusColor,
-        })
+        designs.push(bivalent(rule, 'congruent', target, null, keys))
+        designs.push(bivalent(rule, 'incongruent', target, (target + rank + 1) % POSITIONS.length, keys))
       }
     }
-
-    const neutralTargets = [...POSITIONS, ...doubleNeutralPositions.slice(half * 2, half * 2 + 2)]
-    for (const [rank, targetPosition] of shuffle(neutralTargets, random).entries()) {
-      designs.push({
-        condition: 'neutral',
-        targetPosition,
-        distractorPosition: null,
-        stimulusColor: colorOrder[(rank + half * neutralTargets.length) % COLORS.length]!,
-      })
+    for (const target of [...POSITIONS, ...extraNeutral.slice(half * 2, half * 2 + 2)]) {
+      designs.push(bivalent(rule, 'neutral', target, null, keys))
     }
-    return paintBlock(designs, categories, colorOrder, random)
+    return designs
   })
 }
 
 function transitionCost(sequence: TrialDesign[]): number {
   const opportunities = sequence.length - 1
   let cost = 0
-  for (const from of COLOR_CONDITIONS) {
-    for (const to of COLOR_CONDITIONS) {
+  for (const from of BIVALENT_CONDITIONS) {
+    for (const to of BIVALENT_CONDITIONS) {
       const outgoing = sequence.slice(0, -1).filter((trial) => trial.condition === from).length
       const incoming = sequence.slice(1).filter((trial) => trial.condition === to).length
       const expected = (outgoing * incoming) / opportunities
@@ -310,11 +342,12 @@ function transitionCost(sequence: TrialDesign[]): number {
   return cost
 }
 
-function orderScoredTrials(trials: TrialDesign[], random: Random): TrialDesign[] {
+// Orders a block so that the target key never repeats and no condition appears three
+// times in a row; among the orders found, keeps the one whose condition transitions
+// are closest to the block margins.
+function orderTrials(trials: TrialDesign[], random: Random): TrialDesign[] {
   let best: TrialDesign[] | null = null
   let bestCost = Infinity
-  // Generate several orders satisfying the repetition constraints, then retain
-  // the one whose condition transitions most closely match the block margins.
   for (let attempt = 0; attempt < 60; attempt++) {
     const remaining = shuffle(trials, random)
     const candidate: TrialDesign[] = []
@@ -323,7 +356,6 @@ function orderScoredTrials(trials: TrialDesign[], random: Random): TrialDesign[]
       const beforePrevious = candidate[candidate.length - 2]
       const next = remaining.findIndex((trial) =>
         trial.targetPosition !== previous?.targetPosition &&
-        trial.stimulusColor !== previous?.stimulusColor &&
         !(trial.condition === previous?.condition && trial.condition === beforePrevious?.condition),
       )
       if (next < 0) break
@@ -339,63 +371,133 @@ function orderScoredTrials(trials: TrialDesign[], random: Random): TrialDesign[]
   }
   if (best) return best
 
-  // The fixed 30-trial matrix has feasible orders; a failure indicates a design
-  // regression. Do not run an unbalanced or undocumented fallback schedule.
+  // The fixed matrices have feasible orders; a failure indicates a design regression.
+  // Do not run an unbalanced or undocumented fallback schedule.
   throw new Error('Não foi possível gerar uma sequência balanceada.')
 }
 
-function makeBlock(id: string, kind: BlockKind, scenario: Scenario | null, designs: TrialDesign[]): Block {
+function makeBlock(
+  id: string,
+  kind: BlockKind,
+  rule: Block['rule'],
+  keys: KeyDisplay,
+  designs: TrialDesign[],
+): Block {
   return {
     id,
     kind,
-    scenario,
+    rule,
+    keys,
     trials: designs.map((design, offset) => ({
       ...design,
       id: `${id}-${offset + 1}`,
       blockId: id,
       index: offset + 1,
       kind,
-      scenario,
     })),
   }
 }
 
-function controlBlock(kind: 'simple' | 'baseline', categories: Category[], random: Random): Block {
-  const targetRepetitions = kind === 'simple' ? 3 : 4
-  const positions = Array.from({ length: targetRepetitions }, () => shuffle(POSITIONS, random)).flat()
-  const designs: TrialDesign[] = positions.map((targetPosition) => ({
-    condition: kind === 'simple' ? 'simple' : 'achromatic',
-    category: kind === 'simple' ? null : categories[targetPosition]!,
-    stimulusColor: null,
-    targetPosition,
-    distractorPosition: null,
-    colorsByPosition: [...NO_COLORS],
-  }))
-  return makeBlock(kind, kind, kind === 'baseline' ? 'wardrobe' : null, designs)
+// Every position the same number of times, never twice in a row.
+function positionSequence(repetitions: number, random: Random): number[] {
+  const sequence: number[] = []
+  for (let repetition = 0; repetition < repetitions; repetition++) {
+    let next = shuffle(POSITIONS, random)
+    while (next[0] === sequence[sequence.length - 1]) next = shuffle(POSITIONS, random)
+    sequence.push(...next)
+  }
+  return sequence
 }
 
-function trainingBlock(id: string, categories: Category[], random: Random): Block {
-  const colorOrder = shuffle(COLORS, random)
-  const designs: ColorDesign[] = POSITIONS.flatMap((targetPosition) => [
-    {
-      condition: 'congruent',
-      targetPosition,
-      distractorPosition: targetPosition,
-      stimulusColor: colorOrder[targetPosition]!,
-    },
-    {
-      condition: 'incongruent',
-      targetPosition,
-      distractorPosition: (targetPosition + 1) % POSITIONS.length,
-      stimulusColor: colorOrder[(targetPosition + 1) % COLORS.length]!,
-    },
+function simpleBlock(random: Random): Block {
+  const designs: TrialDesign[] = positionSequence(3, random).map((targetPosition) => ({
+    rule: null,
+    condition: 'simple',
+    transition: null,
+    sampleColor: null,
+    sampleFigure: null,
+    targetPosition,
+    distractorPosition: null,
+  }))
+  return makeBlock('simple', 'simple', null, 'none', designs)
+}
+
+// One dimension alone: colour patches on keys that show only colours, or grey figures on
+// keys that show only figures.
+function baselineBlock(rule: Rule, keys: Keys, random: Random): Block {
+  const designs: TrialDesign[] = positionSequence(4, random).map((targetPosition) => ({
+    rule,
+    condition: 'univalent',
+    transition: null,
+    sampleColor: rule === 'color' ? keys.colors[targetPosition]! : 'gray',
+    sampleFigure: rule === 'color' ? 'patch' : keys.figures[targetPosition]!,
+    targetPosition,
+    distractorPosition: null,
+  }))
+  return makeBlock(`baseline-${rule}`, 'baseline', rule, rule, designs)
+}
+
+function trainingBlock(id: string, rule: Rule, keys: Keys, random: Random): Block {
+  const offset = 1 + Math.floor(random() * (POSITIONS.length - 1))
+  const designs = POSITIONS.flatMap((target) => [
+    bivalent(rule, 'congruent', target, null, keys),
+    bivalent(rule, 'incongruent', target, (target + offset) % POSITIONS.length, keys),
   ])
-  return makeBlock(
-    id,
-    'training',
-    'wardrobe',
-    shuffle(paintBlock(designs, categories, colorOrder, random), random),
-  )
+  return makeBlock(id, 'training', rule, 'both', orderTrials(designs, random))
+}
+
+// Alternating runs of two trials per rule (AABBAABB...). The first trial of a run is a
+// switch, the second a repetition. In the scored block each rule has 12 congruent trials
+// (every target 3 times) and 12 incongruent trials (every ordered pair once), divided so
+// that both places of the run get 6 of each and every target 3 times.
+function switchingPools(rule: Rule, full: boolean, keys: Keys, random: Random): [TrialDesign[], TrialDesign[]] {
+  const pools: [TrialDesign[], TrialDesign[]] = [[], []]
+  if (!full) {
+    const targets = shuffle(POSITIONS, random)
+    targets.forEach((target, index) => {
+      const step = 1 + Math.floor(random() * (POSITIONS.length - 1))
+      pools[index % 2]!.push(index < 2
+        ? bivalent(rule, 'congruent', target, null, keys)
+        : bivalent(rule, 'incongruent', target, (target + step) % POSITIONS.length, keys))
+    })
+    return pools
+  }
+  const twoCongruentFirst = new Set(shuffle(POSITIONS, random).slice(0, 2))
+  for (const target of POSITIONS) {
+    const congruentFirst = twoCongruentFirst.has(target) ? 2 : 1
+    for (let copy = 0; copy < 3; copy++) {
+      pools[copy < congruentFirst ? 0 : 1].push(bivalent(rule, 'congruent', target, null, keys))
+    }
+    shuffle([1, 2, 3], random).forEach((step, index) => {
+      pools[index < 3 - congruentFirst ? 0 : 1].push(
+        bivalent(rule, 'incongruent', target, (target + step) % POSITIONS.length, keys),
+      )
+    })
+  }
+  return pools
+}
+
+function switchingDesigns(startRule: Rule, total: number, keys: Keys, random: Random): TrialDesign[] {
+  const rules: Rule[] = [startRule, startRule === 'color' ? 'figure' : 'color']
+  for (let attempt = 0; attempt < 500; attempt++) {
+    const pools = rules.map((rule) => switchingPools(rule, total === SWITCHING_TRIALS, keys, random))
+    const sequence: TrialDesign[] = []
+    for (let index = 0; index < total; index++) {
+      const place = index % 2
+      const pool = pools[Math.floor(index / 2) % 2]![place]!
+      const previous = sequence.slice(-3)
+      const options = pool.filter((design) =>
+        design.targetPosition !== previous[previous.length - 1]?.targetPosition &&
+        !(previous.length === 3 && previous.every((trial) => trial.condition === design.condition)),
+      )
+      const design = options[Math.floor(random() * options.length)]
+      if (!design) break
+      pool.splice(pool.indexOf(design), 1)
+      sequence.push({ ...design, transition: index === 0 ? 'start' : place === 0 ? 'switch' : 'repeat' })
+    }
+    if (sequence.length === total) return sequence
+  }
+  throw new Error('Não foi possível gerar a sequência de alternância.')
 }
 
 export function createSessionPlan(
@@ -415,18 +517,30 @@ export function createSessionPlan(
   const allocationIndex = allocationNumber - 1
   const initialList: ParallelList = allocationIndex % 2 === 0 ? 'A' : 'B'
   const list = sessionKind === 'initial' ? initialList : initialList === 'A' ? 'B' : 'A'
-  const categoryByPosition = [...CATEGORY_ASSIGNMENTS[Math.floor(allocationIndex / 4) % CATEGORY_ASSIGNMENTS.length]!]
-  const scenarioOrder: Scenario[] = sessionKind === 'retest'
-    ? ['wardrobe']
-    : allocationIndex % 4 < 2 ? ['wardrobe', 'neutral'] : ['neutral', 'wardrobe']
+  const keys = KEY_ASSIGNMENTS[Math.floor(allocationIndex / 4) % KEY_ASSIGNMENTS.length]!
+  const ruleOrder: Rule[] = allocationIndex % 4 < 2 ? ['color', 'figure'] : ['figure', 'color']
 
   const seed = hash(JSON.stringify([PROTOCOL_VERSION, code, allocationNumber, list]))
   const randomFor = (purpose: string) => seededRandom(hash(`${seed}/${purpose}`))
-  const matrix = scoredMatrix(categoryByPosition, randomFor('matrix'))
-  const scoredBlocks = scenarioOrder.flatMap((scenario) => matrix.map((trials, half) => {
-    const id = `${scenario}-${half + 1}`
-    return makeBlock(id, 'scored', scenario, orderScoredTrials(trials, randomFor(id)))
-  }))
+
+  const ruleBlocks = ruleOrder.flatMap((rule) => {
+    const training = trainingBlock(`training-${rule}`, rule, keys, randomFor(`training-${rule}`))
+    training.retry = trainingBlock(`training-${rule}-retry`, rule, keys, randomFor(`training-${rule}-retry`))
+    const scored = scoredMatrix(rule, keys, randomFor(`matrix-${rule}`)).map((designs, half) => {
+      const id = `${rule}-${half + 1}`
+      return makeBlock(id, 'scored', rule, 'both', orderTrials(designs, randomFor(id)))
+    })
+    return [training, ...scored]
+  })
+
+  const switchingBlock = (id: string, kind: BlockKind, total: number) =>
+    makeBlock(id, kind, 'mixed', 'both', switchingDesigns(ruleOrder[0]!, total, keys, randomFor(id)))
+  const switchingTraining = switchingBlock('training-switching', 'switching-training', SWITCHING_TRAINING_TRIALS)
+  switchingTraining.retry = switchingBlock(
+    'training-switching-retry',
+    'switching-training',
+    SWITCHING_TRAINING_TRIALS,
+  )
 
   return {
     participantCode: code,
@@ -434,21 +548,22 @@ export function createSessionPlan(
     sessionKind,
     list,
     seed,
-    categoryByPosition,
-    scenarioOrder,
+    colorByPosition: [...keys.colors],
+    figureByPosition: [...keys.figures],
+    ruleOrder,
     blocks: [
-      controlBlock('simple', categoryByPosition, randomFor('simple')),
-      controlBlock('baseline', categoryByPosition, randomFor('baseline')),
-      trainingBlock('training-1', categoryByPosition, randomFor('training-1')),
-      ...scoredBlocks,
+      simpleBlock(randomFor('simple')),
+      ...ruleOrder.map((rule) => baselineBlock(rule, keys, randomFor(`baseline-${rule}`))),
+      ...ruleBlocks,
+      switchingTraining,
+      switchingBlock('switching', 'switching', SWITCHING_TRIALS),
     ],
-    repeatTraining: trainingBlock('training-2', categoryByPosition, randomFor('training-2')),
   }
 }
 
-// Untimed matching-to-sample screen for the task palette. Each colour is the sample
-// COLOR_CHECK_REPETITIONS times and all five colours are offered at every item, so a
-// pair the person cannot tell apart shows up as a wrong choice.
+// Untimed matching-to-sample screen for the key colours. Each colour is the sample
+// COLOR_CHECK_REPETITIONS times and all colours are offered at every item, so a pair the
+// person cannot tell apart shows up as a wrong choice.
 export function createColorCheck(seed: number, attempt = 1): ColorCheckItem[] {
   const random = seededRandom(hash(`${seed}/color-check/${attempt}`))
   const items: ColorCheckItem[] = []
@@ -501,8 +616,10 @@ export function recordTrial(trial: Trial, input: TrialInput): TrialRecord {
   else if (latencyMs === null || latencyMs > TIMING.responseWindowMs) outcome = 'omission'
   else if (latencyMs < TIMING.anticipationMs) outcome = 'anticipation'
   else if (responsePosition === trial.targetPosition) outcome = 'correct'
-  else if (trial.condition === 'incongruent' && responsePosition === trial.distractorPosition) outcome = 'color-error'
-  else outcome = 'other-error'
+  else if (trial.distractorPosition !== null && responsePosition === trial.distractorPosition) {
+    // The key that matches the dimension to be ignored.
+    outcome = 'distractor-error'
+  } else outcome = 'other-error'
 
   const eligibleForAccuracy = outcome !== 'invalid' && outcome !== 'anticipation'
   const eligibleForLatency = outcome === 'correct'
@@ -527,8 +644,10 @@ function median(values: number[]): number | null {
   return sorted.length % 2 === 0 ? (sorted[middle - 1]! + sorted[middle]!) / 2 : sorted[middle]!
 }
 
-function summarizeCondition(records: TrialRecord[]): ConditionSummary {
-  const { kind, scenario, condition } = records[0]!
+function summarize(
+  records: TrialRecord[],
+  group: Pick<ConditionSummary, 'kind' | 'rule' | 'condition' | 'transition'>,
+): ConditionSummary {
   const latencies = records.flatMap((record) =>
     record.eligibleForLatency && record.latencyMs !== null ? [record.latencyMs] : [],
   )
@@ -537,13 +656,11 @@ function summarizeCondition(records: TrialRecord[]): ConditionSummary {
   const correctCount = count('correct')
   const medianRtMs = median(latencies)
   return {
-    kind,
-    scenario,
-    condition,
+    ...group,
     recordedCount: records.length,
     eligibleCount,
     correctCount,
-    colorErrorCount: count('color-error'),
+    distractorErrorCount: count('distractor-error'),
     otherErrorCount: count('other-error'),
     omissionCount: count('omission'),
     anticipationCount: count('anticipation'),
@@ -557,36 +674,83 @@ function summarizeCondition(records: TrialRecord[]): ConditionSummary {
   }
 }
 
-export function summarizeSession(records: TrialRecord[]): SessionSummary {
-  const groups = new Map<string, TrialRecord[]>()
-  for (const record of records) {
-    const key = `${record.kind}/${record.scenario}/${record.condition}`
-    const group = groups.get(key)
-    if (group) group.push(record)
-    else groups.set(key, [record])
-  }
-  const byCondition = [...groups.values()].map(summarizeCondition)
-  const wardrobeScored = byCondition.filter((summary) => summary.kind === 'scored' && summary.scenario === 'wardrobe')
-  const congruent = wardrobeScored.find((summary) => summary.condition === 'congruent')
-  const incongruent = wardrobeScored.find((summary) => summary.condition === 'incongruent')
-  const enoughCorrect = congruent && incongruent
-    && congruent.correctCount >= MIN_PRIMARY_CORRECT_PER_CONDITION
-    && incongruent.correctCount >= MIN_PRIMARY_CORRECT_PER_CONDITION
-  const deltaLogRt = enoughCorrect && congruent.medianLogRt !== null && incongruent.medianLogRt !== null
-    ? incongruent.medianLogRt - congruent.medianLogRt
-    : null
-  const absoluteDifferenceMs = enoughCorrect && congruent.medianRtMs !== null && incongruent.medianRtMs !== null
-    ? incongruent.medianRtMs - congruent.medianRtMs
-    : null
+function difference(
+  later: ConditionSummary | undefined,
+  earlier: ConditionSummary | undefined,
+  minimumLater: number,
+  minimumEarlier: number,
+): number | null {
+  if (!later || !earlier || later.medianLogRt === null || earlier.medianLogRt === null) return null
+  if (later.correctCount < minimumLater || earlier.correctCount < minimumEarlier) return null
+  return later.medianLogRt - earlier.medianLogRt
+}
+
+function interferenceFor(rule: Rule, rows: ConditionSummary[]): InterferenceSummary {
+  const row = (condition: Condition) =>
+    rows.find((entry) => entry.kind === 'scored' && entry.rule === rule && entry.condition === condition)
+  const congruent = row('congruent')
+  const incongruent = row('incongruent')
+  const neutral = row('neutral')
+  const minimum = MIN_PRIMARY_CORRECT_PER_CONDITION
+  const deltaLogRt = difference(incongruent, congruent, minimum, minimum)
   return {
-    primary: {
-      deltaLogRt,
-      percentChange: deltaLogRt === null ? null : 100 * Math.expm1(deltaLogRt),
-      absoluteDifferenceMs,
-      congruentCorrect: congruent?.correctCount ?? 0,
-      incongruentCorrect: incongruent?.correctCount ?? 0,
-    },
+    deltaLogRt,
+    percentChange: deltaLogRt === null ? null : 100 * Math.expm1(deltaLogRt),
+    absoluteDifferenceMs: deltaLogRt === null ? null : incongruent!.medianRtMs! - congruent!.medianRtMs!,
+    interferenceVsNeutralLogRt: difference(incongruent, neutral, minimum, MIN_NEUTRAL_CORRECT),
+    facilitationLogRt: difference(neutral, congruent, MIN_NEUTRAL_CORRECT, minimum),
+    congruentCorrect: congruent?.correctCount ?? 0,
+    incongruentCorrect: incongruent?.correctCount ?? 0,
+    neutralCorrect: neutral?.correctCount ?? 0,
+    distractorErrors: incongruent?.distractorErrorCount ?? 0,
+  }
+}
+
+// Interference: difference between the medians of the log latency of correct incongruent
+// and congruent trials, for each rule. Switching: the same difference between the first
+// (switch) and the second (repetition) trial of the runs; the mixing cost compares the
+// repetitions with the two-dimension trials of the single-rule blocks.
+export function summarizeSession(records: TrialRecord[]): SessionSummary {
+  const groups = new Map<string, { group: Pick<ConditionSummary, 'kind' | 'rule' | 'condition' | 'transition'>; records: TrialRecord[] }>()
+  for (const record of records) {
+    const pooled = record.kind === 'switching' || record.kind === 'switching-training'
+    if (record.kind === 'switching' && record.transition === 'start') continue
+    const group = {
+      kind: record.kind,
+      rule: pooled ? null : record.rule,
+      condition: pooled ? null : record.condition,
+      transition: record.kind === 'switching' ? record.transition : null,
+    }
+    const key = `${group.kind}/${group.rule}/${group.condition}/${group.transition}`
+    const entry = groups.get(key)
+    if (entry) entry.records.push(record)
+    else groups.set(key, { group, records: [record] })
+  }
+  const byCondition = [...groups.values()].map((entry) => summarize(entry.records, entry.group))
+
+  const switchRow = byCondition.find((entry) => entry.kind === 'switching' && entry.transition === 'switch')
+  const repeatRow = byCondition.find((entry) => entry.kind === 'switching' && entry.transition === 'repeat')
+  const minimum = MIN_PRIMARY_CORRECT_PER_CONDITION
+  const switchCost = difference(switchRow, repeatRow, minimum, minimum)
+  const singleRule = summarize(
+    records.filter((record) =>
+      record.kind === 'scored' && (record.condition === 'congruent' || record.condition === 'incongruent'),
+    ),
+    { kind: 'scored', rule: null, condition: null, transition: null },
+  )
+  return {
+    interference: { color: interferenceFor('color', byCondition), figure: interferenceFor('figure', byCondition) },
+    switching: switchRow || repeatRow
+      ? {
+          switchCostLogRt: switchCost,
+          percentChange: switchCost === null ? null : 100 * Math.expm1(switchCost),
+          mixingCostLogRt: difference(repeatRow, singleRule, minimum, 2 * minimum),
+          switchCorrect: switchRow?.correctCount ?? 0,
+          repeatCorrect: repeatRow?.correctCount ?? 0,
+        }
+      : null,
     byCondition,
     totalRecordedTrials: records.length,
   }
 }
+

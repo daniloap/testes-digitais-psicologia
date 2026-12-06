@@ -57,7 +57,7 @@ onBeforeUnmount(() => window.clearTimeout(timer))
         aria-hidden="true"
       ></span>
     </div>
-    <div class="options" role="group" aria-label="Cores para comparar">
+    <div class="options" role="group" aria-label="Cores para comparar" :style="{ '--options': item?.options.length ?? 4 }">
       <button
         v-for="(color, position) in item?.options ?? []"
         :key="`${index}-${color}`"
@@ -113,9 +113,9 @@ onBeforeUnmount(() => window.clearTimeout(timer))
 
 .options {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--options, 4), minmax(0, 1fr));
   gap: clamp(8px, 2.2vw, 20px);
-  width: 100%;
+  width: min(100%, 560px);
 }
 
 .option {

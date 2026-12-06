@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RouterLink } from 'vue-router'
-import stroopIcon from '@/assets/svg/stroop_icon.svg'
+import interferenceIcon from '@/assets/svg/interference_icon.svg'
 import matchstickIcon from '@/assets/svg/matchstick_icon.svg'
 
 </script>
@@ -15,10 +15,10 @@ import matchstickIcon from '@/assets/svg/matchstick_icon.svg'
     <div class="cards-container">
       <RouterLink class="test-card" to="/stroop">
         <div class="card-icon">
-          <stroopIcon class="svg-icon" alt="Ícone de Camisa" />
+          <interferenceIcon class="svg-icon" aria-hidden="true" />
         </div>
         <h2>Tarefa de interferência</h2>
-        <p>Classificação de roupas para pesquisa em controle de interferência.</p>
+        <p>Cor e figura em conflito, para pesquisa em controle de interferência e alternância de regra.</p>
         <span class="btn">Abrir tarefa</span>
       </RouterLink>
 

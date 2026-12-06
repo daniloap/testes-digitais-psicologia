@@ -21,22 +21,23 @@ const plan: CreateResearchSessionInput['plan'] = {
   sessionKind: 'initial',
   list: 'B',
   seed: 30712,
-  categoryByPosition: ['meias', 'blusa', 'tenis', 'calca'],
-  scenarioOrder: ['neutral', 'wardrobe'],
+  colorByPosition: ['blue', 'red', 'green', 'amber'],
+  figureByPosition: ['f3', 'f1', 'f4', 'f2'],
+  ruleOrder: ['color', 'figure'],
 }
 
 const trial: Trial = {
-  id: 'wardrobe-1-1',
-  blockId: 'wardrobe-1',
+  id: 'color-1-1',
+  blockId: 'color-1',
   index: 1,
   kind: 'scored',
-  scenario: 'wardrobe',
+  rule: 'color',
   condition: 'incongruent',
-  category: 'meias',
-  stimulusColor: 'amber',
+  transition: null,
+  sampleColor: 'blue',
+  sampleFigure: 'f2',
   targetPosition: 0,
   distractorPosition: 3,
-  colorsByPosition: ['blue', 'red', 'green', 'amber'],
 }
 
 describe('research session records', () => {
@@ -68,13 +69,14 @@ describe('research session records', () => {
     expect(partial).toMatchObject({ status: 'in-progress', endedAtUtc: null, list: 'B', seed: 30712 })
     expect(partial.recordedTrials).toMatchObject([{
       sequence: 2,
-      outcome: 'color-error',
+      outcome: 'distractor-error',
       onsetMs: 100,
       responseMs: 550,
       latencyMs: 450,
       frameDelayMs: 16.7,
       responsePosition: 3,
-      colorsByPosition: trial.colorsByPosition,
+      sampleColor: 'blue',
+      sampleFigure: 'f2',
     }])
     expect(partial.events.map((event: { sequence: number }) => event.sequence)).toEqual([1, 3])
 
@@ -131,20 +133,20 @@ describe('research colour check records', () => {
     recordColorCheck(session, confused, scoreColorCheck(confused))
     expect(session.colorCheck).toEqual({
       attempts: 1,
-      total: 10,
-      correct: 8,
+      total: 8,
+      correct: 6,
       passed: false,
       overridden: false,
       confusions: ['green~red'],
     })
     const choices = session.events.filter(({ type }) => type === 'color-check-response')
-    expect(choices).toHaveLength(10)
+    expect(choices).toHaveLength(8)
     expect(choices.map(({ atMs }) => atMs)).toEqual(answers.map(({ atMs }) => atMs))
     expect(choices.filter(({ count }) => count === 0).map(({ reason }) => reason)).toEqual(['green>red', 'green>red'])
     expect(session.events[session.events.length - 1]).toMatchObject({
       type: 'color-check-completed',
       reason: 'failed',
-      count: 8,
+      count: 6,
     })
 
     overrideColorCheck(session)
@@ -152,7 +154,7 @@ describe('research colour check records', () => {
     expect(session.events[session.events.length - 1]?.type).toBe('color-check-overridden')
 
     recordColorCheck(session, answers, scoreColorCheck(answers))
-    expect(session.colorCheck).toMatchObject({ attempts: 2, correct: 10, passed: true, overridden: false })
+    expect(session.colorCheck).toMatchObject({ attempts: 2, correct: 8, passed: true, overridden: false })
     overrideColorCheck(session)
     expect(session.colorCheck?.overridden).toBe(false)
 
@@ -160,7 +162,7 @@ describe('research colour check records', () => {
     const headers = header!.replace(/^\uFEFF/, '').split(',')
     const cells = firstRow!.split(',')
     expect(cells[headers.indexOf('color_check_passed')]).toBe('true')
-    expect(cells[headers.indexOf('color_check_correct')]).toBe('10')
+    expect(cells[headers.indexOf('color_check_correct')]).toBe('8')
     expect(cells[headers.indexOf('color_check_attempts')]).toBe('2')
     expect(JSON.parse(researchJson(session)).colorCheck.passed).toBe(true)
   })
