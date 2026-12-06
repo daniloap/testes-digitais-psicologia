@@ -405,15 +405,211 @@ export function researchCsv(session: ResearchSession): string {
   return '\uFEFF' + [header, ...lines].join('\r\n') + '\r\n'
 }
 
-export function downloadResearchSession(session: ResearchSession, format: 'csv' | 'json'): void {
-  const body = format === 'csv' ? researchCsv(session) : researchJson(session)
-  const mime = format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8'
-  const url = URL.createObjectURL(new Blob([body], { type: mime }))
+export function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   anchor.href = url
-  anchor.download = `stroop-${session.mode}-${session.participantCode}-${session.sessionKind}-${session.sessionId}.${format}`
+  anchor.download = filename
   document.body.appendChild(anchor)
   anchor.click()
   anchor.remove()
-  window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
+}
+
+export function downloadResearchSession(session: ResearchSession, format: 'csv' | 'json'): void {
+  const body = format === 'csv' ? researchCsv(session) : researchJson(session)
+  const mime = format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8'
+  downloadBlob(
+    new Blob([body], { type: mime }),
+    `stroop-${session.mode}-${session.participantCode}-${session.sessionKind}-${session.sessionId}.${format}`,
+  )
+}
+
+const NOT_A_SESSION = 'O arquivo não contém uma sessão exportada por esta tarefa.'
+
+function checkSchema(version: unknown): void {
+  if (version !== RESEARCH_SCHEMA_VERSION) {
+    throw new Error(
+      `O arquivo usa outra versão dos registros (esquema ${String(version ?? 'desconhecido')}). Esta página lê o esquema ${RESEARCH_SCHEMA_VERSION}.`,
+    )
+  }
+}
+
+export function parseResearchJson(text: string): ResearchSession {
+  let data: Partial<ResearchSession> | null
+  try {
+    data = JSON.parse(text) as Partial<ResearchSession> | null
+  } catch {
+    throw new Error(NOT_A_SESSION)
+  }
+  if (
+    !data ||
+    typeof data !== 'object' ||
+    typeof data.sessionId !== 'string' ||
+    typeof data.participantCode !== 'string' ||
+    !Array.isArray(data.recordedTrials) ||
+    !Array.isArray(data.events)
+  ) {
+    throw new Error(NOT_A_SESSION)
+  }
+  checkSchema(data.schemaVersion)
+  return data as ResearchSession
+}
+
+function csvRows(text: string): string[][] {
+  const rows: string[][] = []
+  let row: string[] = []
+  let cell = ''
+  let quoted = false
+  const endRow = () => {
+    row.push(cell)
+    cell = ''
+    if (row.length > 1 || row[0] !== '') rows.push(row)
+    row = []
+  }
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index]!
+    if (quoted) {
+      if (char !== '"') cell += char
+      else if (text[index + 1] === '"') {
+        cell += '"'
+        index++
+      } else quoted = false
+    } else if (char === '"') quoted = true
+    else if (char === ',') {
+      row.push(cell)
+      cell = ''
+    } else if (char === '\n' || char === '\r') {
+      if (char === '\r' && text[index + 1] === '\n') index++
+      endRow()
+    } else cell += char
+  }
+  if (cell !== '' || row.length > 0) endRow()
+  return rows
+}
+
+// Reads back the CSV written by researchCsv: session columns repeated on every row,
+// then one row for each trial or event.
+export function parseResearchCsv(text: string): ResearchSession {
+  const rows = csvRows(text.replace(/^﻿/, ''))
+  const header = rows[0]
+  const first = rows[1]
+  if (!header || !first) throw new Error(NOT_A_SESSION)
+  const columns = new Map(header.map((name, index) => [name, index]))
+  for (const name of ['schema_version', 'session_id', 'participant_code', 'row_type', 'sequence']) {
+    if (!columns.has(name)) throw new Error(NOT_A_SESSION)
+  }
+  const read = (row: string[], name: string): string => {
+    const position = columns.get(name)
+    const raw = position === undefined ? '' : (row[position] ?? '')
+    // Removes the apostrophe that the export puts before text a spreadsheet could run.
+    return raw.startsWith("'") && /^[\s﻿]*[=+\-@＝＋－＠]|^[\t\r\n]/u.test(raw.slice(1)) ? raw.slice(1) : raw
+  }
+  const textOf = <T extends string = string>(row: string[], name: string): T | null =>
+    read(row, name) === '' ? null : (read(row, name) as T)
+  const numberOf = (row: string[], name: string): number | null => {
+    const raw = read(row, name)
+    const value = Number(raw)
+    return raw === '' || !Number.isFinite(value) ? null : value
+  }
+  const booleanOf = (row: string[], name: string): boolean | null => {
+    const raw = read(row, name)
+    return raw === 'true' ? true : raw === 'false' ? false : null
+  }
+  const listOf = <T extends string = string>(row: string[], name: string): T[] =>
+    read(row, name) === '' ? [] : (read(row, name).split('|') as T[])
+
+  checkSchema(numberOf(first, 'schema_version'))
+  const session: ResearchSession = {
+    schemaVersion: RESEARCH_SCHEMA_VERSION,
+    mode: textOf<ResearchMode>(first, 'mode') ?? 'research',
+    sessionId: read(first, 'session_id'),
+    participantCode: read(first, 'participant_code'),
+    allocationNumber: numberOf(first, 'allocation_number') ?? 0,
+    sessionKind: textOf<ResearchSession['sessionKind']>(first, 'session_kind') ?? 'initial',
+    list: textOf<ResearchSession['list']>(first, 'list') ?? 'A',
+    seed: numberOf(first, 'seed') ?? 0,
+    colorByPosition: listOf<ColorId>(first, 'color_by_position'),
+    figureByPosition: listOf<KeyFigure>(first, 'figure_by_position'),
+    ruleOrder: listOf<Rule>(first, 'rule_order'),
+    version: read(first, 'version'),
+    device: numberOf(first, 'viewport_width_css_px') === null
+      ? null
+      : {
+          deviceCode: textOf(first, 'device_code'),
+          browser: textOf(first, 'browser'),
+          browserMajor: numberOf(first, 'browser_major'),
+          viewportWidthCssPx: numberOf(first, 'viewport_width_css_px') ?? 0,
+          viewportHeightCssPx: numberOf(first, 'viewport_height_css_px') ?? 0,
+          screenWidthCssPx: numberOf(first, 'screen_width_css_px') ?? 0,
+          screenHeightCssPx: numberOf(first, 'screen_height_css_px') ?? 0,
+          devicePixelRatio: numberOf(first, 'device_pixel_ratio') ?? 1,
+          orientation: textOf<ResearchDevice['orientation']>(first, 'orientation') ?? 'landscape',
+          maxTouchPoints: numberOf(first, 'max_touch_points') ?? 0,
+        },
+    colorCheck: numberOf(first, 'color_check_total') === null
+      ? null
+      : {
+          attempts: numberOf(first, 'color_check_attempts') ?? 1,
+          total: numberOf(first, 'color_check_total') ?? 0,
+          correct: numberOf(first, 'color_check_correct') ?? 0,
+          passed: booleanOf(first, 'color_check_passed') ?? false,
+          overridden: booleanOf(first, 'color_check_overridden') ?? false,
+          confusions: listOf(first, 'color_check_confusions'),
+        },
+    status: textOf<ResearchSessionStatus>(first, 'status') ?? 'interrupted',
+    startedAtUtc: read(first, 'started_at_utc'),
+    endedAtUtc: textOf(first, 'ended_at_utc'),
+    timeOriginUtcMs: numberOf(first, 'time_origin_utc_ms') ?? 0,
+    recordedTrials: [],
+    events: [],
+  }
+  for (const row of rows.slice(1)) {
+    const sequence = numberOf(row, 'sequence') ?? 0
+    if (read(row, 'row_type') === 'trial') {
+      session.recordedTrials.push({
+        id: read(row, 'trial_id'),
+        blockId: read(row, 'block_id'),
+        index: numberOf(row, 'trial_index') ?? 0,
+        kind: textOf<ResearchRecordedTrial['kind']>(row, 'trial_kind') ?? 'scored',
+        rule: textOf<Rule>(row, 'rule'),
+        condition: textOf<ResearchRecordedTrial['condition']>(row, 'condition') ?? 'simple',
+        transition: textOf<NonNullable<ResearchRecordedTrial['transition']>>(row, 'transition'),
+        sampleColor: textOf<NonNullable<ResearchRecordedTrial['sampleColor']>>(row, 'sample_color'),
+        sampleFigure: textOf<NonNullable<ResearchRecordedTrial['sampleFigure']>>(row, 'sample_figure'),
+        targetPosition: numberOf(row, 'target_position') ?? 0,
+        distractorPosition: numberOf(row, 'distractor_position'),
+        responsePosition: numberOf(row, 'response_position'),
+        onsetMs: numberOf(row, 'onset_ms'),
+        responseMs: numberOf(row, 'response_ms'),
+        latencyMs: numberOf(row, 'latency_ms'),
+        outcome: textOf<ResearchRecordedTrial['outcome']>(row, 'outcome') ?? 'invalid',
+        correct: booleanOf(row, 'correct'),
+        eligibleForAccuracy: booleanOf(row, 'eligible_for_accuracy') ?? false,
+        eligibleForLatency: booleanOf(row, 'eligible_for_latency') ?? false,
+        technicalFlags: listOf<ResearchRecordedTrial['technicalFlags'][number]>(row, 'technical_flags'),
+        sequence,
+        committedAtMs: numberOf(row, 'committed_at_ms') ?? 0,
+        frameDelayMs: numberOf(row, 'frame_delay_ms'),
+        pointerType: textOf(row, 'pointer_type'),
+      })
+    } else if (read(row, 'row_type') === 'event') {
+      session.events.push({
+        sequence,
+        type: read(row, 'event_type'),
+        atMs: numberOf(row, 'event_at_ms') ?? 0,
+        trialId: textOf(row, 'trial_id'),
+        blockId: textOf(row, 'block_id'),
+        reason: textOf(row, 'event_reason'),
+        count: numberOf(row, 'event_count'),
+      })
+    }
+  }
+  if (session.sessionId === '' || session.participantCode === '') throw new Error(NOT_A_SESSION)
+  return session
+}
+
+// A file exported by this task, in either format.
+export function parseResearchFile(text: string): ResearchSession {
+  return text.replace(/^﻿/, '').trimStart().startsWith('{') ? parseResearchJson(text) : parseResearchCsv(text)
 }

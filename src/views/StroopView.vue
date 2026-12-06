@@ -2,22 +2,23 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, RouterLink } from 'vue-router'
 import ColorCheck from '@/components/tests/stroop/ColorCheck.vue'
+import StroopReport from '@/components/tests/stroop/StroopReport.vue'
 import StroopTest from '@/components/tests/stroop/StroopTest.vue'
+import { buildSessionReport, type SessionReport } from '@/utils/stroopReport'
 import {
-  MIN_PRIMARY_CORRECT_PER_CONDITION,
   PALETTE,
   PROTOCOL_VERSION,
   SWITCHING_TRAINING_CRITERION,
   TRAINING_CRITERION,
   type ColorId,
-  type Condition,
-  type ConditionSummary,
   type SessionKind,
 } from '@/utils/stroopResearch'
 import { clearBackup, readBackup, writeBackup } from '@/utils/stroopResearchBackup'
 import {
   closeUnloadedSession,
+  downloadBlob,
   downloadResearchSession,
+  parseResearchFile,
   validateParticipantCode,
   type ResearchMode,
   type ResearchSession,
@@ -26,7 +27,7 @@ import { useStroopResearch } from '@/utils/useStroopResearch'
 
 const {
   step, plan, session, blockIndex, trialIndex, repeatingTraining, block, activeTrial,
-  feedback, pauseReason, finishedStatus, recordedCount, summary, cueRule,
+  feedback, pauseReason, finishedStatus, cueRule,
   colorItems, colorResult, colorAttempt, backupFailed,
   startSession, startColorCheck, finishColorCheck, continueAfterColorCheck,
   startBlock, pause, resume, respond, miss, finishSession, markExported, reset,
@@ -46,6 +47,12 @@ const recovered = shallowRef<ResearchSession | null>(null)
 const recoveredSavedAt = ref('')
 const recoveredExported = ref(false)
 const recoveryStatus = ref('')
+const opened = shallowRef<ResearchSession | null>(null)
+const openedReport = shallowRef<SessionReport | null>(null)
+const openError = ref('')
+const pdfStatus = ref('')
+const buildingPdf = ref(false)
+const smallScreen = ref(false)
 
 const pauses = {
   visibility: 'A página deixou de ficar visível.',
@@ -101,58 +108,13 @@ const colorConfusions = computed(() =>
   ),
 )
 
-const conditionNames: Record<Condition, string> = {
-  simple: 'alvo simples',
-  univalent: 'uma dimensão',
-  congruent: 'congruente',
-  incongruent: 'incongruente',
-  neutral: 'neutra',
-}
-const conditionOrder = Object.keys(conditionNames)
-
-function rowLabel(entry: ConditionSummary): string {
-  const rule = entry.rule === 'color' ? 'cor' : 'figura'
-  const condition = entry.condition ? conditionNames[entry.condition] : ''
-  switch (entry.kind) {
-    case 'simple': return 'Alvo simples'
-    case 'baseline': return entry.rule === 'color' ? 'Só cores' : 'Só figuras'
-    case 'training': return `Treino da ${rule}: ${condition}`
-    case 'scored': return `Regra da ${rule}: ${condition}`
-    case 'switching-training': return 'Treino da alternância'
-    default: return entry.transition === 'switch' ? 'Alternância: troca de regra' : 'Alternância: regra repetida'
-  }
-}
-
-// Rows in the order of the session, then congruent, incongruent and neutral.
-const qualityRows = computed(() => {
-  const blocks = plan.value?.blocks ?? []
-  const place = (entry: ConditionSummary) =>
-    blocks.findIndex((item) => item.kind === entry.kind && (entry.rule === null || item.rule === entry.rule))
-  return [...(summary.value?.byCondition ?? [])]
-    .sort((first, second) =>
-      place(first) - place(second) ||
-      conditionOrder.indexOf(first.condition ?? '') - conditionOrder.indexOf(second.condition ?? '') ||
-      (first.transition ?? '').localeCompare(second.transition ?? ''),
-    )
-    .map((entry) => ({
-      key: `${entry.kind}/${entry.rule}/${entry.condition}/${entry.transition}`,
-      label: rowLabel(entry),
-      eligible: entry.eligibleCount,
-      correct: entry.correctCount,
-      distractorErrors: entry.distractorErrorCount,
-      otherErrors: entry.otherErrorCount,
-      omissions: entry.omissionCount,
-      excluded: entry.anticipationCount + entry.invalidCount,
-      medianRt: entry.medianRtMs,
-    }))
-})
+// The report of the session just finished, or of a file opened from the setup screen.
+const report = computed(() =>
+  openedReport.value ?? (step.value === 'review' && session.value ? buildSessionReport(session.value) : null),
+)
 const switchingSkipped = computed(() =>
   step.value === 'review' && Boolean(session.value?.events.some((event) => event.type === 'switching-skipped')),
 )
-
-function percent(value: number | null | undefined) {
-  return value == null ? 'Indisponível' : formatNumber(value, 1) + '%'
-}
 
 watch(step, async (value) => {
   if (value === 'stimuli' || value === 'colors') return
@@ -255,12 +217,49 @@ function newSession() {
   allocation.value = null
   sessionKind.value = 'initial'
   downloadStatus.value = ''
+  pdfStatus.value = ''
   saved.value = false
 }
 
-function formatNumber(value: number | null | undefined, decimals = 0) {
-  if (value === null || value === undefined) return 'Indisponível'
-  return new Intl.NumberFormat('pt-BR', { maximumFractionDigits: decimals }).format(value)
+async function downloadPdf() {
+  if (!report.value || buildingPdf.value) return
+  buildingPdf.value = true
+  pdfStatus.value = ''
+  try {
+    const { createReportPdf } = await import('@/utils/stroopReportPdf')
+    downloadBlob(await createReportPdf(report.value), `${report.value.fileStem}.pdf`)
+    pdfStatus.value = 'Relatório em PDF solicitado. Confira o arquivo na pasta de downloads.'
+  } catch {
+    pdfStatus.value = 'Não foi possível gerar o PDF neste navegador.'
+  } finally {
+    buildingPdf.value = false
+  }
+}
+
+// A session exported earlier, opened only to rebuild its report. Nothing is stored.
+async function openFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  openError.value = ''
+  pdfStatus.value = ''
+  try {
+    const parsed = parseResearchFile(await file.text())
+    openedReport.value = buildSessionReport(parsed)
+    opened.value = parsed
+    await nextTick()
+    panelHeading.value?.focus()
+  } catch (error) {
+    openError.value = error instanceof Error && error.message ? error.message : 'Não foi possível ler o arquivo.'
+  } finally {
+    input.value = ''
+  }
+}
+
+function closeOpened() {
+  opened.value = null
+  openedReport.value = null
+  pdfStatus.value = ''
 }
 
 function hasUnsavedRecords() {
@@ -275,6 +274,7 @@ function warnBeforeUnload(event: BeforeUnloadEvent) {
 }
 
 onMounted(() => {
+  smallScreen.value = Math.min(window.innerWidth, window.innerHeight) < 600
   loadRecovered()
   window.addEventListener('beforeunload', warnBeforeUnload)
 })
@@ -299,7 +299,7 @@ onBeforeRouteLeave(() => {
       <span>{{ session?.mode === 'demo' ? 'Demonstração' : 'Tarefa de interferência' }} <span class="header-divider">/</span> <span class="version">{{ PROTOCOL_VERSION }}</span></span>
     </header>
 
-    <section v-if="step === 'setup' && recovered" class="sheet recovery" aria-labelledby="recovery-title">
+    <section v-if="step === 'setup' && !opened && recovered" class="sheet recovery" aria-labelledby="recovery-title">
       <p class="kicker">Cópia de segurança</p>
       <h2 id="recovery-title">Sessão anterior sem exportação</h2>
       <p class="intro-text">{{ recovered.participantCode }} · {{ recovered.sessionKind === 'initial' ? 'Sessão inicial' : 'Reteste' }} · {{ recovered.recordedTrials.length }} tentativas registradas · última gravação em {{ recoveredSavedAt }}</p>
@@ -312,7 +312,7 @@ onBeforeRouteLeave(() => {
       <p v-if="recoveryStatus" class="stage-note" role="status">{{ recoveryStatus }}</p>
     </section>
 
-    <section v-if="step === 'setup'" class="sheet setup" aria-labelledby="research-title">
+    <section v-if="step === 'setup' && !opened" class="sheet setup" aria-labelledby="research-title">
       <div class="setup-intro">
         <p class="kicker">Protocolo de pesquisa</p>
         <h1 id="research-title" ref="panelHeading" tabindex="-1">Controle de interferência</h1>
@@ -331,6 +331,16 @@ onBeforeRouteLeave(() => {
             </li>
           </ul>
         </details>
+
+        <div class="reopen">
+          <h2>Sessão já exportada</h2>
+          <p>Abra um arquivo JSON ou CSV exportado por esta tarefa para ver o relatório e gerar o PDF. O arquivo é lido neste aparelho e não é guardado.</p>
+          <label class="action secondary file">
+            Abrir arquivo
+            <input type="file" accept=".json,.csv,application/json,text/csv" @change="openFile" />
+          </label>
+          <p v-if="openError" class="form-error" role="alert">{{ openError }}</p>
+        </div>
       </div>
 
       <form class="setup-form" novalidate @submit.prevent="submitSetup">
@@ -364,6 +374,7 @@ onBeforeRouteLeave(() => {
           <label for="equipment">Código do equipamento <span class="optional">opcional</span></label>
           <input id="equipment" v-model="deviceCode" type="text" maxlength="24" placeholder="TAB-01" spellcheck="false" autocomplete="off" />
         </div>
+        <p v-if="smallScreen" class="stage-note screen-note">Tela pequena. A tarefa foi desenhada para tablet: em celular as caixas e o aviso da regra ficam menores, e o relatório registra essa condição.</p>
         <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
         <button type="submit" class="action primary setup-submit">Preparar sessão</button>
       </form>
@@ -465,57 +476,31 @@ onBeforeRouteLeave(() => {
       <p v-if="finishedStatus === 'training-failed'">A pessoa não atingiu {{ TRAINING_CRITERION }} acertos em oito tentativas após a repetição permitida. As etapas seguintes não foram aplicadas.</p>
       <p v-if="switchingSkipped">A etapa de alternância não foi aplicada: o treino ficou abaixo de {{ SWITCHING_TRAINING_CRITERION }} acertos em oito tentativas após a repetição permitida.</p>
 
-      <dl class="review-metrics">
-        <div><dt>Tentativas registradas</dt><dd>{{ recordedCount }}</dd></div>
-        <div><dt>Interferência na regra da cor</dt><dd>{{ percent(summary?.interference.color.percentChange) }}</dd></div>
-        <div><dt>Interferência na regra da figura</dt><dd>{{ percent(summary?.interference.figure.percentChange) }}</dd></div>
-        <div><dt>Custo da troca de regra</dt><dd>{{ percent(summary?.switching?.percentChange) }}</dd></div>
-      </dl>
-      <p class="stage-note">Cada valor é o aumento percentual da latência mediana dos acertos: tentativas incongruentes frente às congruentes, em cada regra, e primeira frente à segunda tentativa de cada par, na alternância. O cálculo exige pelo menos {{ MIN_PRIMARY_CORRECT_PER_CONDITION }} acertos válidos em cada lado da comparação. Os registros individuais servem à análise de pesquisa.</p>
-      <p v-if="session.colorCheck" class="stage-note">Verificação das cores: {{ session.colorCheck.correct }} de {{ session.colorCheck.total }} comparações corretas{{ session.colorCheck.attempts > 1 ? `, em ${session.colorCheck.attempts} verificações` : '' }}{{ session.colorCheck.overridden ? '. Aplicação mantida pelo avaliador após trocas de cor' : '' }}.</p>
-
-      <details v-if="qualityRows.length" class="quality">
-        <summary>Resumo por condição</summary>
-        <div class="table-scroll">
-          <table>
-            <caption>Contagens e mediana da latência dos acertos válidos, para conferência da aplicação.</caption>
-            <thead>
-              <tr>
-                <th scope="col">Condição</th>
-                <th scope="col">Válidas</th>
-                <th scope="col">Acertos</th>
-                <th scope="col">Erros pelo distrator</th>
-                <th scope="col">Outros erros</th>
-                <th scope="col">Omissões</th>
-                <th scope="col">Excluídas</th>
-                <th scope="col">Mediana (ms)</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in qualityRows" :key="row.key">
-                <th scope="row">{{ row.label }}</th>
-                <td>{{ row.eligible }}</td>
-                <td>{{ row.correct }}</td>
-                <td>{{ row.distractorErrors }}</td>
-                <td>{{ row.otherErrors }}</td>
-                <td>{{ row.omissions }}</td>
-                <td>{{ row.excluded }}</td>
-                <td>{{ row.medianRt === null ? '' : formatNumber(row.medianRt) }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </details>
+      <StroopReport v-if="report" :report="report" />
 
       <div class="actions export-actions">
         <button type="button" class="action primary" @click="exportSession('json')">Exportar JSON</button>
         <button type="button" class="action secondary" @click="exportSession('csv')">Exportar CSV</button>
+        <button type="button" class="action secondary" :disabled="buildingPdf" @click="downloadPdf">{{ buildingPdf ? 'Gerando o PDF' : 'Baixar relatório (PDF)' }}</button>
         <button type="button" class="action ghost" @click="newSession">Nova sessão</button>
       </div>
       <p v-if="downloadStatus" class="stage-note" role="status">{{ downloadStatus }}</p>
+      <p v-if="pdfStatus" class="stage-note" role="status">{{ pdfStatus }}</p>
       <p v-if="session.mode === 'demo'" class="stage-note">Sessões de demonstração ficam nesta página apenas até a exportação.</p>
       <p v-else-if="backupFailed" class="stage-note">Este navegador bloqueou a cópia de segurança local. Exporte os registros antes de fechar a página e transfira os arquivos para o ambiente de pesquisa autorizado.</p>
       <p v-else class="stage-note">Uma cópia de segurança destes registros fica neste navegador até a próxima sessão. Transfira os arquivos exportados para o ambiente de pesquisa autorizado.</p>
+    </section>
+
+    <section v-else-if="opened && report" class="sheet review" aria-labelledby="opened-title">
+      <p class="kicker">Sessão exportada</p>
+      <h1 id="opened-title" ref="panelHeading" tabindex="-1">Relatório da sessão</h1>
+      <p class="intro-text">{{ opened.participantCode }} · {{ opened.sessionKind === 'initial' ? 'Sessão inicial' : 'Reteste' }} · Lista {{ opened.list }}</p>
+      <StroopReport :report="report" />
+      <div class="actions export-actions">
+        <button type="button" class="action primary" :disabled="buildingPdf" @click="downloadPdf">{{ buildingPdf ? 'Gerando o PDF' : 'Baixar relatório (PDF)' }}</button>
+        <button type="button" class="action ghost" @click="closeOpened">Fechar</button>
+      </div>
+      <p v-if="pdfStatus" class="stage-note" role="status">{{ pdfStatus }}</p>
     </section>
   </main>
 </template>
@@ -688,25 +673,19 @@ details p { margin: 8px 0; }
 .recovery .actions { margin-top: 16px; }
 
 .review { max-width: 800px; }
-.quality { margin-top: 18px; }
-.table-scroll { overflow-x: auto; margin-top: 10px; }
-.quality table { width: 100%; border-collapse: collapse; color: var(--text); font-size: .88rem; font-variant-numeric: tabular-nums; }
-.quality caption { caption-side: top; text-align: left; color: var(--muted); font-size: .82rem; margin-bottom: 8px; }
-.quality th, .quality td { padding: 7px 8px; border-bottom: 1px solid var(--stroke); text-align: right; }
-.quality th:first-child { text-align: left; padding-left: 0; }
-.quality td:last-child, .quality th:last-child { padding-right: 0; }
-.quality thead th { color: var(--muted); font-size: .78rem; font-weight: 700; line-height: 1.25; vertical-align: bottom; }
-.quality tbody th { font-weight: 600; }
 .review > p:not(.kicker) { margin-bottom: 12px; }
-.review-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 26px; }
-.review-metrics div { border: 1px solid var(--stroke); border-radius: 11px; padding: 16px; background: var(--base); }
-.review-metrics dt { color: var(--muted); font-size: .9rem; line-height: 1.35; margin-bottom: 7px; }
-.review-metrics dd { font-size: clamp(1rem, 2.5vw, 1.45rem); line-height: 1.2; font-weight: 750; }
+.export-actions { margin-top: 30px; }
+.screen-note { margin: 0 0 14px; }
+.reopen { margin-top: 26px; padding-top: 20px; border-top: 1px solid var(--stroke); }
+.reopen h2 { font-size: 1rem; margin-bottom: 6px; }
+.reopen p { color: var(--muted); font-size: .9rem; line-height: 1.5; margin-bottom: 12px; }
+.file { position: relative; display: inline-flex; cursor: pointer; }
+.file input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.file:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 @media (max-width: 660px) {
   .setup { grid-template-columns: 1fr; gap: 24px; }
   .setup-form { border-left: 0; border-top: 1px solid var(--stroke); padding: 24px 0 0; }
-  .review-metrics { grid-template-columns: 1fr; }
   .research-header { min-height: 55px; margin-bottom: 14px; font-size: .74rem; }
   .session-facts { margin-top: 20px; }
 }

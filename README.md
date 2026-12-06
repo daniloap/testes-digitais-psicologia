@@ -49,7 +49,8 @@ A latência é estimada pelo relógio monotônico do navegador, com início agen
 
 Pontos a examinar no piloto:
 
-- **Assimetria entre as dimensões.** A comparação de cores tende a ser mais rápida que a de figuras. As linhas de base e os dois custos de interferência mostram qual dimensão domina na amostra, e o protocolo define qual custo é o desfecho principal.
+- **Assimetria entre as dimensões.** A comparação de cores tende a ser mais rápida que a de figuras. Quando a cor domina, a regra da figura é a condição análoga ao Stroop (responder à dimensão mais lenta e conter a mais rápida) e a regra da cor funciona como controle. As linhas de base mostram qual dimensão domina em cada pessoa, e o protocolo define o desfecho principal.
+- **Precisão da interferência.** Cada regra tem 12 tentativas neutras, o que alarga o intervalo da interferência (incongruente frente a neutra). O piloto deve indicar se a proporção de neutras precisa aumentar.
 - **Visão de cores.** Na visão típica, o par de cores mais próximo (dourado e vermelho) tem diferença CIEDE2000 de 26,8. Em simulação de deficiência completa (Machado et al., 2009), a diferença cai para 5,9 entre dourado e verde na protanopia, para 3,7 entre verde e vermelho na deuteranopia, e para 8,5 entre dourado e vermelho e 9,1 entre azul e verde na tritanopia. O critério de exclusão a partir da verificação das cores pertence ao protocolo.
 - **Duração.** A sessão completa tem 236 tentativas, além da verificação das cores e das instruções. O tempo de aplicação em idosos ainda não foi medido.
 
@@ -67,7 +68,36 @@ Campos de cada tentativa:
 - `target_position` e `distractor_position` (apenas nas incongruentes).
 - `outcome`: `correct`, `distractor-error` (toque na caixa da dimensão ignorada), `other-error`, `omission`, `anticipation` ou `invalid`.
 
-Apenas acertos tecnicamente válidos, com 150 a 8.000 ms, entram nas latências. Para cada regra, o custo de interferência é a diferença entre as medianas do log da latência nas tentativas incongruentes e congruentes, exigindo 16 acertos elegíveis em cada uma. Com pelo menos 8 acertos nas neutras, o resumo separa interferência (incongruente menos neutra) e facilitação (neutra menos congruente). O custo de troca é a mesma diferença entre a primeira tentativa de cada par na alternância (`switch`) e a segunda (`repeat`), com as duas regras reunidas e 16 acertos elegíveis em cada uma. A primeira tentativa do bloco (`start`) fica fora desse cálculo. O custo de mistura compara as repetições da alternância com as tentativas congruentes e incongruentes dos blocos de uma regra, que têm a mesma composição. A tela converte os valores em aumento percentual relativo e traz um resumo por condição para conferência da aplicação.
+Apenas acertos tecnicamente válidos, com 150 a 8.000 ms, entram nas latências, e cada condição é resumida pela mediana. Os índices são diferenças entre as medianas do log da latência, expressas em porcentagem:
+
+- **Interferência:** incongruente frente a neutra. É o custo de conter a dimensão ignorada e o índice mais próximo do efeito Stroop.
+- **Facilitação:** neutra frente a congruente. Na tentativa congruente a amostra é idêntica à caixa correta, o que encurta a resposta.
+- **Efeito total de congruência:** incongruente frente a congruente. Soma interferência e facilitação.
+- **Linhas de base:** só cores frente ao alvo simples, e só figuras frente a só cores.
+- **Custo de troca:** primeira tentativa de cada par na alternância (`switch`) frente à segunda (`repeat`), com as duas regras reunidas. A primeira tentativa do bloco (`start`) fica fora do cálculo.
+- **Custo de mistura:** repetições da alternância frente às tentativas congruentes e incongruentes dos blocos de uma regra, que têm a mesma composição.
+
+Cada índice exige um mínimo de acertos elegíveis: 16 nas condições congruente, incongruente, troca e repetição, 8 nas neutras e nas linhas de base, e 32 nos blocos de uma regra para o custo de mistura. Os erros pelo distrator são contados nas tentativas incongruentes, as únicas que mostram qual regra a pessoa aplicou.
+
+### Relatório individual
+
+Ao final da sessão, a tela apresenta o relatório, e o botão **Baixar relatório (PDF)** gera o arquivo no próprio aparelho. O relatório contém:
+
+- identificação da sessão e condições de aplicação;
+- qualidade do registro e avisos (tela pequena, sessão interrompida, trocas na verificação das cores, pausas, sinais técnicos e condição com menos de 80% de acertos);
+- leitura descritiva dos resultados;
+- índices de latência com intervalo de 95%;
+- erros pelo distrator em tentativas incongruentes;
+- gráficos da latência por condição e ao longo da sessão;
+- resumo por condição e guia de leitura.
+
+O intervalo de 95% vem de reamostragem das tentativas corretas de cada condição (bootstrap percentil, 5.000 reamostras). O gerador usa uma semente derivada da semente e do identificador da sessão, de modo que o mesmo registro produz sempre o mesmo intervalo. As tentativas de uma sessão não são independentes, portanto o intervalo é aproximado. Ele descreve a precisão da estimativa dentro da sessão e não equivale a uma norma.
+
+O relatório é descritivo. A tarefa não tem normas nem estudos de precisão e de validade.
+
+### Abrir uma sessão já exportada
+
+Na tela inicial, **Abrir arquivo** lê um JSON ou CSV exportado por esta versão (`schemaVersion` 3), mostra o relatório e permite gerar o PDF. O arquivo é lido no aparelho, não é guardado e não é enviado a nenhum servidor.
 
 Eventos além dos de bloco e de pausa: `color-check-started`, `color-check-response` (`reason` no formato `amostra>escolha`, `count` 1 para acerto), `color-check-completed`, `color-check-overridden`, `touch-outside-response-area` (toque no painel fora das caixas durante o estímulo), `training-passed`, `training-criterion-not-met`, `switching-skipped` e `session-ended` (com `reason: "page-unloaded"` nas sessões recuperadas).
 

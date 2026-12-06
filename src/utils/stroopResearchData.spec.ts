@@ -8,6 +8,8 @@ import {
   completeResearchSession,
   createResearchSession,
   overrideColorCheck,
+  parseResearchCsv,
+  parseResearchFile,
   recordColorCheck,
   researchCsv,
   researchJson,
@@ -198,5 +200,39 @@ describe('research session recovery', () => {
 
     completeResearchSession(session, 'completed')
     expect(closeUnloadedSession(session, '2026-12-05T18:30:00.000Z')).toBe(session)
+  })
+
+  it('reads an exported session back from CSV and from JSON', () => {
+    const session = createResearchSession({ plan, version: 'pilot-1', device: {
+      deviceCode: null, browser: 'Safari', browserMajor: 27, viewportWidthCssPx: 402, viewportHeightCssPx: 660,
+      screenWidthCssPx: 402, screenHeightCssPx: 874, devicePixelRatio: 3, orientation: 'portrait', maxTouchPoints: 5,
+    } })
+    const items = createColorCheck(session.seed)
+    const responses = items.map((item, index) => ({ sample: item.sample, chosen: index === 0 ? item.options.find((option) => option !== item.sample)! : item.sample, atMs: 100 + index }))
+    recordColorCheck(session, responses, scoreColorCheck(responses))
+    overrideColorCheck(session)
+    appendResearchEvent(session, { type: 'block-started', atMs: 400, blockId: trial.blockId })
+    appendResearchTrial(session, recordTrial(trial, { responsePosition: 0, onsetMs: 500.5, responseMs: 1210.25 }), { committedAtMs: 1215, frameDelayMs: 16.7, pointerType: 'touch' })
+    appendResearchTrial(session, recordTrial({ ...trial, id: 'color-1-2', index: 2 }, { responsePosition: 3, onsetMs: 1800, responseMs: 2400, technicalFlags: ['blur', 'resize'] }), { committedAtMs: 2404 })
+    appendResearchTrial(session, recordTrial({ ...trial, id: 'simple-1', blockId: 'simple', kind: 'simple', rule: null, condition: 'simple', sampleColor: null, sampleFigure: null, distractorPosition: null }, { responsePosition: null, onsetMs: 3000, responseMs: null }))
+    appendResearchEvent(session, { type: 'block-paused', atMs: 3100, reason: 'blur', blockId: 'simple', trialId: 'simple-1' })
+    completeResearchSession(session, 'interrupted')
+
+    const expected = JSON.parse(researchJson(session))
+    expect(parseResearchCsv(researchCsv(session))).toEqual(expected)
+    expect(parseResearchFile(researchCsv(session))).toEqual(expected)
+    expect(parseResearchFile(researchJson(session))).toEqual(expected)
+    expect(expected.recordedTrials).toHaveLength(3)
+    expect(expected.colorCheck).toMatchObject({ passed: false, overridden: true })
+  })
+
+  it('refuses files that are not sessions of this version', () => {
+    expect(() => parseResearchFile('nome,idade\r\nAna,70\r\n')).toThrow('não contém uma sessão')
+    expect(() => parseResearchFile('{"itens": []}')).toThrow('não contém uma sessão')
+    expect(() => parseResearchFile('{ quebrado')).toThrow('não contém uma sessão')
+    const old = { ...JSON.parse(researchJson(createResearchSession({ plan, version: 'pilot-1' }))), schemaVersion: 2 }
+    expect(() => parseResearchFile(JSON.stringify(old))).toThrow('esquema 2')
+    const session = createResearchSession({ plan, version: 'pilot-1' })
+    expect(() => parseResearchCsv(researchCsv(session).replace(/^(\uFEFF[^\r]*\r\n)3,/, '$12,'))).toThrow('esquema 2')
   })
 })
