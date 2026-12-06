@@ -18,7 +18,7 @@ Depois de mudar o script, publique uma nova versão em **Implantar > Gerenciar i
 
 ## O que a planilha recebe
 
-- Aba `sessoes_e4`: uma linha por sessão, com identificação, qualidade do registro, medianas por condição, índices com intervalo de 95% e erros. A última coluna (`received_at`) traz a data do recebimento.
+- Aba `sessoes_e4`: uma linha por sessão, com identificação, qualidade do registro, medianas por condição, índices com intervalo de 95% e erros. A última coluna (`received_at`) traz a data e a hora do recebimento, no fuso horário da planilha.
 - Aba `tentativas_e4`: uma linha por tentativa ou evento, com as mesmas colunas do CSV exportado pela tarefa.
 
 O número depois de `_e` é a versão dos registros. Uma sessão recebida duas vezes é gravada uma vez só. Se um envio para no meio, o aparelho envia de novo e as linhas que sobraram daquela sessão saem antes da nova gravação.
